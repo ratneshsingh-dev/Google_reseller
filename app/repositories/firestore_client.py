@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime
 import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import google.auth
@@ -279,6 +280,12 @@ class FirestoreStore(BaseStore):
         self._auth_req = google.auth.transport.requests.Request()
         self._lock = threading.Lock()
         self._local = threading.local()
+        # Short-lived cache for list_all(): dashboards and reports call it repeatedly for the
+        # same collection within seconds, and each call pages through Firestore 300 docs at a
+        # time, which is what made the dashboard slow. A write to a collection clears its entry
+        # immediately, so nobody ever reads stale data because of this cache. (Created lazily by
+        # _get_list_cache(), so this just gives it its real TTL up front.)
+        self._get_list_cache()
         logger.info(
             "firestore_initialized",
             project=self._project,
@@ -321,6 +328,22 @@ class FirestoreStore(BaseStore):
         logger.error("firestore_get_error", status=resp.status_code, text=resp.text)
         return None
 
+    def _get_list_cache(self) -> Tuple[Dict[str, Tuple[float, List[Dict[str, Any]]]], threading.Lock]:
+        # Lazily created so this also works on an instance built with __new__ (as tests do),
+        # which skips __init__ and therefore never sets these attributes.
+        cache = self.__dict__.get("_list_cache")
+        if cache is None:
+            cache = {}
+            self._list_cache = cache
+            self._list_cache_lock = threading.Lock()
+            self._list_cache_ttl = 20.0
+        return cache, self._list_cache_lock
+
+    def _invalidate_list_cache(self, collection: str) -> None:
+        cache, lock = self._get_list_cache()
+        with lock:
+            cache.pop(collection, None)
+
     def set(self, collection: str, doc_id: str, data: Dict[str, Any]) -> None:
         url = f"{self._base_url}/{collection}/{doc_id}"
         body = _dict_to_firestore_doc(data)
@@ -328,6 +351,7 @@ class FirestoreStore(BaseStore):
         if resp.status_code not in (200, 201):
             logger.error("firestore_set_error", status=resp.status_code, text=resp.text)
             resp.raise_for_status()
+        self._invalidate_list_cache(collection)
 
     def update(self, collection: str, doc_id: str, data: Dict[str, Any]) -> None:
         # Field-level PATCH (updateMask): only the given fields change, atomically, with no
@@ -338,12 +362,14 @@ class FirestoreStore(BaseStore):
         if resp.status_code not in (200, 201):
             logger.error("firestore_update_error", collection=collection, doc_id=doc_id,
                          status=resp.status_code, text=resp.text)
+        self._invalidate_list_cache(collection)
 
     def delete(self, collection: str, doc_id: str) -> None:
         url = f"{self._base_url}/{collection}/{doc_id}"
         resp = self._http().delete(url, headers=self._get_headers(), timeout=_HTTP_TIMEOUT)
         if resp.status_code not in (200, 204, 404):
             logger.error("firestore_delete_error", status=resp.status_code, text=resp.text)
+        self._invalidate_list_cache(collection)
 
     def get_versioned(self, collection: str, doc_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         url = f"{self._base_url}/{collection}/{doc_id}"
@@ -366,6 +392,7 @@ class FirestoreStore(BaseStore):
         params = {"currentDocument.exists": "false"} if version is None else {"currentDocument.updateTime": version}
         resp = self._http().patch(url, headers=self._get_headers(), timeout=_HTTP_TIMEOUT, params=params, json=_dict_to_firestore_doc(data))
         if resp.status_code in (200, 201):
+            self._invalidate_list_cache(collection)
             return True
         if self._precondition_failed(resp):
             return False
@@ -377,6 +404,7 @@ class FirestoreStore(BaseStore):
         url = f"{self._base_url}/{collection}/{doc_id}"
         resp = self._http().delete(url, headers=self._get_headers(), timeout=_HTTP_TIMEOUT, params={"currentDocument.updateTime": version})
         if resp.status_code in (200, 204):
+            self._invalidate_list_cache(collection)
             return True
         if self._precondition_failed(resp):
             return False
@@ -428,7 +456,19 @@ class FirestoreStore(BaseStore):
     def list_all(self, collection: str) -> List[Dict[str, Any]]:
         """Every document in the collection. Firestore returns at most one page (100 documents
         by default) per call, so follow nextPageToken; stopping after one page silently drops
-        the rest and makes every count and list wrong once a collection grows."""
+        the rest and makes every count and list wrong once a collection grows.
+
+        Cached for a few seconds (see __init__): dashboards and reports call this repeatedly for
+        the same collection, and paging through thousands of documents on every call was what
+        made the dashboard slow to load. Any write to the collection clears the cache entry
+        immediately, so a read right after a write never sees stale data."""
+        now = time.monotonic()
+        cache, lock = self._get_list_cache()
+        with lock:
+            cached = cache.get(collection)
+            if cached and now - cached[0] < self._list_cache_ttl:
+                return list(cached[1])
+
         url = f"{self._base_url}/{collection}"
         docs: List[dict] = []
         token: Optional[str] = None
@@ -448,7 +488,10 @@ class FirestoreStore(BaseStore):
             docs.extend(body.get("documents", []))
             token = body.get("nextPageToken")
             if not token:
-                return [_firestore_doc_to_dict(d) for d in docs]
+                result = [_firestore_doc_to_dict(d) for d in docs]
+                with lock:
+                    cache[collection] = (now, result)
+                return result
 
 
 # ---------------------------------------------------------------------------
