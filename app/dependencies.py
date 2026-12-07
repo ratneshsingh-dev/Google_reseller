@@ -17,6 +17,7 @@ from app.core.config import get_settings
 from app.repositories.audit_repository import AuditRepository
 from app.repositories.company_repository import CompanyRepository
 from app.repositories.coordination_repository import IdempotencyRepository, LockRepository
+from app.repositories.dashboard_cache_repository import DashboardCacheRepository
 from app.repositories.employee_repository import EmployeeRepository
 from app.repositories.firestore_client import get_store
 from app.repositories.admin_repository import AdminRepository
@@ -106,6 +107,11 @@ def get_job_repo() -> JobRepository:
 
 
 @lru_cache()
+def get_dashboard_cache_repo() -> DashboardCacheRepository:
+    return DashboardCacheRepository(get_store())
+
+
+@lru_cache()
 def get_notification_repo() -> NotificationRepository:
     return NotificationRepository(get_store())
 
@@ -191,6 +197,7 @@ def reset_dependencies() -> None:
     get_subscription_repo.cache_clear()
     get_employee_repo.cache_clear()
     get_job_repo.cache_clear()
+    get_dashboard_cache_repo.cache_clear()
     get_notification_repo.cache_clear()
     get_reseller_repo.cache_clear()
     get_audit_repo.cache_clear()

@@ -234,6 +234,10 @@ class InMemoryStore(BaseStore):
                     results.append(doc.copy())
                 elif op == "<" and doc_value is not None and doc_value < value:
                     results.append(doc.copy())
+                elif op == ">=" and doc_value is not None and doc_value >= value:
+                    results.append(doc.copy())
+                elif op == "<=" and doc_value is not None and doc_value <= value:
+                    results.append(doc.copy())
             return results
 
     def list_all(self, collection: str) -> List[Dict[str, Any]]:

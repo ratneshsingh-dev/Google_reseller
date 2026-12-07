@@ -446,13 +446,10 @@ async def get_audit_log(
 # ---------------------------------------------------------------------------
 
 
-@router.get(
-    "/dashboard/summary",
-    response_model=DashboardSummaryResponse,
-    summary="Global reseller dashboard stats",
-)
-def dashboard_summary(admin=Depends(require_admin)) -> DashboardSummaryResponse:
-    """Get aggregate statistics across all reseller partners."""
+def _compute_dashboard_summary() -> DashboardSummaryResponse:
+    """The actual work: scans every reseller, company and subscription. On a large account this
+    alone takes well over a minute, which is why it now runs on a timer (see
+    refresh_dashboard_cache) instead of on every dashboard page load."""
     reseller_repo = ResellerRepository(get_store())
     resellers = reseller_repo.list_all()
 
@@ -490,20 +487,104 @@ def dashboard_summary(admin=Depends(require_admin)) -> DashboardSummaryResponse:
     )
 
 
+def _compute_licence_usage(days: int = 30, reseller_id: Optional[str] = None) -> dict:
+    """The actual work: scans jobs/audit entries from the window onward (plus a 2-day buffer for
+    the IST/UTC day-boundary difference). Cheaper than scanning the full history, but on a large
+    account most records are still younger than the window, so this alone can still take a long
+    time - which is why the default (30 days, no reseller filter) now runs on a timer instead of
+    on every page load."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.dependencies import get_job_repo
+    from app.services.licence_usage import licence_usage
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days + 2)
+    return licence_usage(
+        get_job_repo().list_since(cutoff), AuditRepository(get_store()).list_since(cutoff),
+        days=days, reseller_id=reseller_id,
+    )
+
+
+_DASHBOARD_SUMMARY_KEY = "dashboard_summary"
+_LICENCE_USAGE_30_KEY = "licence_usage_30"
+
+
+def _cached_or_live(key: str, compute, response_model=None):
+    """Serve the precomputed result if the scheduler has kept it fresh; otherwise compute it live
+    (slow, but correct) so the page still works before the first scheduled refresh, or if the
+    scheduler stops running. `response_model` wraps a dashboard-summary payload back into its
+    Pydantic type; left as plain dicts for the licence-usage report."""
+    from datetime import datetime, timezone
+
+    from app.core.config import get_settings
+    from app.dependencies import get_dashboard_cache_repo
+
+    settings = get_settings()
+    cached = get_dashboard_cache_repo().get(key)
+    if cached:
+        computed_at = datetime.fromisoformat(cached["computed_at"])
+        age = (datetime.now(timezone.utc) - computed_at).total_seconds()
+        if age <= settings.dashboard_cache_max_age_seconds:
+            payload = cached["payload"]
+            return response_model(**payload) if response_model else payload
+
+    result = compute()
+    return result
+
+
+@router.get(
+    "/dashboard/summary",
+    response_model=DashboardSummaryResponse,
+    summary="Global reseller dashboard stats",
+)
+def dashboard_summary(admin=Depends(require_admin)) -> DashboardSummaryResponse:
+    """Aggregate statistics across all reseller partners. Served from a cache refreshed every
+    5-10 minutes by a scheduled job; computed live only if that cache is missing or stale."""
+    return _cached_or_live(_DASHBOARD_SUMMARY_KEY, _compute_dashboard_summary, DashboardSummaryResponse)
+
+
 @router.get("/licence-usage", summary="Day-by-day licence usage (read-only)")
 def licence_usage_report(
     days: int = Query(30, ge=1, le=365),
     reseller_id: Optional[str] = Query(None),
     admin=Depends(require_admin),
 ) -> dict:
-    """Licences added to new domains, added/removed later, and released by transfers, per day (IST)."""
-    from app.dependencies import get_job_repo
-    from app.services.licence_usage import licence_usage
+    """Licences added to new domains, added/removed later, and released by transfers, per day
+    (IST). The default view (last 30 days, no reseller filter) is served from a cache refreshed
+    every 5-10 minutes by a scheduled job; any other combination of days/reseller_id is computed
+    live, since those are asked for far less often."""
+    if days == 30 and reseller_id is None:
+        return _cached_or_live(_LICENCE_USAGE_30_KEY, lambda: _compute_licence_usage(30, None))
+    return _compute_licence_usage(days, reseller_id)
 
-    return licence_usage(
-        get_job_repo().list_all_jobs(), AuditRepository(get_store()).list_all(),
-        days=days, reseller_id=reseller_id,
-    )
+
+@router.post(
+    "/internal/refresh-dashboard-cache",
+    summary="Recompute the dashboard/licence-usage cache (called by a scheduled job, not by a browser)",
+    include_in_schema=False,
+)
+def refresh_dashboard_cache(request: Request) -> dict:
+    """Does the expensive work once and stores the result, so every dashboard visit in between
+    just reads it back instead of recomputing. Call this on a timer (Cloud Scheduler, every 5-10
+    minutes) with header `X-Refresh-Key: <dashboard_cache_refresh_key>` - there is no browser
+    session here, so it cannot use the normal admin cookie auth."""
+    from app.core.config import get_settings
+    from app.dependencies import get_dashboard_cache_repo
+
+    settings = get_settings()
+    if not settings.dashboard_cache_refresh_key:
+        raise HTTPException(503, "dashboard_cache_refresh_key is not configured.")
+    if request.headers.get("X-Refresh-Key") != settings.dashboard_cache_refresh_key:
+        raise HTTPException(403, "Invalid or missing X-Refresh-Key.")
+
+    repo = get_dashboard_cache_repo()
+    summary = _compute_dashboard_summary()
+    repo.put(_DASHBOARD_SUMMARY_KEY, summary.model_dump(mode="json"))
+    usage = _compute_licence_usage(30, None)
+    repo.put(_LICENCE_USAGE_30_KEY, usage)
+
+    logger.info("dashboard_cache_refreshed")
+    return {"status": "ok", "refreshed": [_DASHBOARD_SUMMARY_KEY, _LICENCE_USAGE_30_KEY]}
 
 
 def _reason_kind(reason: Optional[str]) -> str:

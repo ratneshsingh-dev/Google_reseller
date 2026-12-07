@@ -83,6 +83,12 @@ class Settings(BaseSettings):
     # Cloud Run — it logs the caller in as an admin with no credentials.
     enable_dev_login: bool = False
 
+    # --- Dashboard cache refresh (Cloud Scheduler calls this on a timer) ---
+    # Shared secret so only the scheduler (not a random caller) can trigger a refresh. Must be
+    # set in Cloud Run; the dashboard refresh endpoint refuses every request until it is.
+    dashboard_cache_refresh_key: str = ""
+    dashboard_cache_max_age_seconds: int = 1800  # beyond this, serve live data instead of risking very stale numbers
+
     @property
     def cors_origin_list(self) -> List[str]:
         """Parse CORS origins from JSON string."""

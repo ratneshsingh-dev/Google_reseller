@@ -64,6 +64,17 @@ class JobRepository:
         results = self._store.list_all(self.JOBS_COLLECTION)
         return [ProvisioningJobDocument(**r) for r in results]
 
+    def list_since(self, cutoff: datetime) -> List[ProvisioningJobDocument]:
+        """Jobs created at or after cutoff, as a single Firestore range query - for a report over
+        the last N days this reads a slice instead of every job ever created (`created_at` is
+        always stored in the same 'YYYY-MM-DDTHH:MM:SS.ffffffZ' shape, so string comparison sorts
+        the same as the real dates)."""
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=timezone.utc)
+        cutoff_str = cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+        results = self._store.query(self.JOBS_COLLECTION, "created_at", ">=", cutoff_str)
+        return [ProvisioningJobDocument(**r) for r in results]
+
     def list_by_domain(self, domain: str) -> List[ProvisioningJobDocument]:
         """Jobs for one domain (single-field equality query), newest first."""
         docs = [ProvisioningJobDocument(**r)
