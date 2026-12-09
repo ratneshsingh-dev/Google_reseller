@@ -92,6 +92,17 @@ def admin_client(client):
 
 
 @pytest.fixture
+def object_admin_client(client):
+    """The real require_admin hands routes a user object, not a dict."""
+    from types import SimpleNamespace
+
+    from app.main import app
+    app.dependency_overrides[require_admin] = lambda: SimpleNamespace(email="boss@econz.test")
+    yield client
+    app.dependency_overrides.pop(require_admin, None)
+
+
+@pytest.fixture
 def priced(monkeypatch):
     monkeypatch.setenv("REPORT_PRICE_TABLE", json.dumps(PRICES))
     get_settings.cache_clear()
@@ -142,6 +153,10 @@ class TestSubscriptionReport:
         wb = load_workbook(io.BytesIO(resp.content), read_only=True)
         assert wb.sheetnames == ["Summary", "All Subscriptions"]
         assert len(list(wb["All Subscriptions"].iter_rows())) == 5
+
+    def test_works_when_the_admin_is_a_user_object_not_a_dict(self, object_admin_client, seeded):
+        assert object_admin_client.get(URL).status_code == 200
+        assert object_admin_client.get(URL + "?format=csv").status_code == 200
 
     def test_report_never_calls_google(self, admin_client, seeded, monkeypatch):
         def boom():

@@ -53,7 +53,9 @@ def subscription_report(
 
     prices = PriceBook.from_settings(get_settings())
     rows = report.build_rows(snap, prices, reseller_id=reseller_id, plan=plan, status=status)
-    logger.info("subscription_report", admin=admin.get("email"), format=format, rows=len(rows))
+    # The real dependency returns a user object; tests override it with a dict.
+    email = getattr(admin, "email", "") or (admin.get("email", "") if isinstance(admin, dict) else "")
+    logger.info("subscription_report", admin=email, format=format, rows=len(rows))
 
     if format == "csv":
         return StreamingResponse(
