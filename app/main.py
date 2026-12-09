@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import auth, companies, mock_directory, mock_reseller, provisioning
 from app.api.routes import admin as admin_routes
+from app.api.routes import admin_reports
 from app.api.routes import internal_tasks, reseller_api, reseller_auth
 from app.core.config import get_settings
 from app.core.reconciler import start_reconciler
@@ -173,6 +174,7 @@ def create_app() -> FastAPI:
     # --- Routes ---
     application.include_router(auth.router)
     application.include_router(admin_routes.router)
+    application.include_router(admin_reports.router)
     application.include_router(reseller_auth.router)
     application.include_router(reseller_api.router)
     application.include_router(internal_tasks.router)

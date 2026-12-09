@@ -1,0 +1,212 @@
+"""Subscription report: what Google says each customer has, who it belongs to, and what it costs.
+
+One scan of Google's subscription list takes minutes on a large account, so the result is kept in
+memory and reused for `report_cache_seconds` (viewing the summary and then downloading the file
+costs one scan, not two). Prices are applied after the scan, so changing the price table needs no
+rescan.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import threading
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, Iterator, List, Optional
+
+from app.services.report_pricing import PriceBook, normalise_plan
+
+NOT_ON_PLATFORM = "Not provisioned via this platform"
+
+COLUMNS = [
+    ("domain", "Domain"), ("company_name", "Company Name"), ("partner", "Partner"), ("plan", "Plan"),
+    ("sku_name", "Product"), ("sku_id", "SKU"), ("status", "Status"), ("suspension_reason", "Suspension Reason"),
+    ("licences", "Licences"), ("licences_assigned", "Licences Assigned"),
+    ("price_per_seat", "Price Per Seat"), ("monthly_cost", "Monthly Cost"), ("annualised_cost", "Annualised Cost (12 months)"),
+    ("term_cost", "Full Term Cost"), ("cost_note", "Cost Note"),
+    ("term_start", "Term Start"), ("term_end", "Term End"), ("renewal_type", "Renewal"), ("created", "Created"),
+    ("customer_id", "Google Customer ID"), ("subscription_id", "Google Subscription ID"),
+]
+
+
+@dataclass
+class Snapshot:
+    generated_at: datetime
+    subscriptions: List[Dict[str, Any]]
+    company_by_customer: Dict[str, Dict[str, str]]
+    partner_names: Dict[str, str]
+    taken: float = field(default_factory=time.monotonic)
+
+
+_lock = threading.Lock()
+_snapshot: Optional[Snapshot] = None
+
+
+def reset_cache() -> None:
+    global _snapshot
+    with _lock:
+        _snapshot = None
+
+
+def get_snapshot(reseller_service, company_repo, reseller_repo, *, refresh: bool = False,
+                 max_age_seconds: int = 900) -> Snapshot:
+    """The current scan, reusing a recent one. Concurrent callers wait for the one scan in
+    progress instead of each starting their own."""
+    global _snapshot
+    with _lock:
+        snap = _snapshot
+        if refresh or snap is None or time.monotonic() - snap.taken > max_age_seconds:
+            subs = list(reseller_service.iter_all_subscriptions())
+            companies: Dict[str, Dict[str, str]] = {}
+            for c in company_repo.list_all():
+                if c.google_customer_id:
+                    companies[c.google_customer_id] = {"name": c.company_name, "reseller_id": c.reseller_id or ""}
+            partners = {r.reseller_id: r.company_name for r in reseller_repo.list_all()}
+            snap = _snapshot = Snapshot(datetime.now(timezone.utc), subs, companies, partners)
+        return snap
+
+
+def _money(value: Optional[float]):
+    return "" if value is None else value
+
+
+def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] = None,
+               plan: Optional[str] = None, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    want_plan = normalise_plan(plan) if plan else None
+    rows: List[Dict[str, Any]] = []
+    for s in snap.subscriptions:
+        company = snap.company_by_customer.get(s["customer_id"])
+        rid = company["reseller_id"] if company else ""
+        if reseller_id and rid != reseller_id:
+            continue
+        plan_name = normalise_plan(s["plan"])
+        if want_plan and plan_name != want_plan:
+            continue
+        if status and s["status"] != status:
+            continue
+        cost = prices.estimate(s["sku_id"], s["plan"], s["seats"])
+        rows.append({
+            "domain": s["domain"],
+            "company_name": company["name"] if company else "",
+            "partner": snap.partner_names.get(rid, rid) if rid else NOT_ON_PLATFORM,
+            "reseller_id": rid,
+            "plan": plan_name,
+            "sku_name": s["sku_name"] or s["sku_id"],
+            "sku_id": s["sku_id"],
+            "status": s["status"],
+            "suspension_reason": ", ".join(s["suspension_reasons"]),
+            "licences": s["seats"],
+            "licences_assigned": s["assigned_seats"],
+            "price_per_seat": _money(cost.price_per_seat if cost else None),
+            "monthly_cost": _money(cost.monthly if cost else None),
+            "annualised_cost": _money(cost.annualised if cost else None),
+            "term_cost": _money(cost.term if cost else None),
+            "cost_note": "" if cost else "Price not set for this SKU and plan",
+            "term_start": s["term_start"],
+            "term_end": s["term_end"],
+            "renewal_type": s["renewal_type"],
+            "created": s["created"],
+            "customer_id": s["customer_id"],
+            "subscription_id": s["subscription_id"],
+        })
+    rows.sort(key=lambda r: r["domain"])
+    return rows
+
+
+def _num(v) -> float:
+    return v if isinstance(v, (int, float)) else 0.0
+
+
+def _group(rows: Iterable[Dict[str, Any]], key: str) -> List[Dict[str, Any]]:
+    acc: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"subscriptions": 0, "licences": 0, "monthly_cost": 0.0, "annualised_cost": 0.0})
+    for r in rows:
+        g = acc[r[key] or "-"]
+        g["subscriptions"] += 1
+        g["licences"] += r["licences"]
+        g["monthly_cost"] += _num(r["monthly_cost"])
+        g["annualised_cost"] += _num(r["annualised_cost"])
+    out = [{"name": k, **{m: (round(v, 2) if isinstance(v, float) else v) for m, v in g.items()}} for k, g in acc.items()]
+    return sorted(out, key=lambda g: -g["licences"])
+
+
+def summarize(rows: List[Dict[str, Any]], snap: Snapshot, prices: PriceBook) -> Dict[str, Any]:
+    unpriced = [r for r in rows if r["cost_note"]]
+    unpriced_skus: Dict[str, Dict[str, Any]] = {}
+    for r in unpriced:
+        u = unpriced_skus.setdefault(f"{r['sku_id']}|{r['plan']}", {"sku_id": r["sku_id"], "sku_name": r["sku_name"], "plan": r["plan"], "subscriptions": 0, "licences": 0})
+        u["subscriptions"] += 1
+        u["licences"] += r["licences"]
+    return {
+        "generated_at": snap.generated_at.isoformat(),
+        "currency": prices.currency,
+        "totals": {
+            "subscriptions": len(rows),
+            "licences": sum(r["licences"] for r in rows),
+            "licences_assigned": sum(r["licences_assigned"] for r in rows),
+            "monthly_cost": round(sum(_num(r["monthly_cost"]) for r in rows), 2),
+            "annualised_cost": round(sum(_num(r["annualised_cost"]) for r in rows), 2),
+            "term_cost": round(sum(_num(r["term_cost"]) for r in rows), 2),
+            "priced_subscriptions": len(rows) - len(unpriced),
+            "unpriced_subscriptions": len(unpriced),
+        },
+        "by_plan": _group(rows, "plan"),
+        "by_status": _group(rows, "status"),
+        "by_partner": _group(rows, "partner"),
+        "by_sku": _group(rows, "sku_name"),
+        "unpriced": sorted(unpriced_skus.values(), key=lambda u: -u["licences"]),
+    }
+
+
+def csv_lines(rows: List[Dict[str, Any]]) -> Iterator[str]:
+    """CSV text one row at a time (starts with a BOM so Excel opens it as UTF-8)."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([label for _, label in COLUMNS])
+    yield "﻿" + buf.getvalue()
+    for r in rows:
+        buf.seek(0)
+        buf.truncate()
+        writer.writerow([r[key] for key, _ in COLUMNS])
+        yield buf.getvalue()
+
+
+def xlsx_bytes(rows: List[Dict[str, Any]], summary: Dict[str, Any]) -> bytes:
+    from openpyxl import Workbook
+
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet("Summary")
+    t = summary["totals"]
+    ws.append(["Subscription report"])
+    ws.append(["Generated at (UTC)", summary["generated_at"]])
+    ws.append(["Currency", summary["currency"]])
+    ws.append([])
+    for label, key in [("Subscriptions", "subscriptions"), ("Licences", "licences"), ("Licences assigned to users", "licences_assigned"),
+                       ("Monthly cost", "monthly_cost"), ("Annualised cost (12 months)", "annualised_cost"),
+                       ("Full term cost (annual plans)", "term_cost"),
+                       ("Subscriptions with a price", "priced_subscriptions"), ("Subscriptions without a price", "unpriced_subscriptions")]:
+        ws.append([label, t[key]])
+    for title, key in [("By plan", "by_plan"), ("By status", "by_status"), ("By partner", "by_partner"), ("By product", "by_sku")]:
+        ws.append([])
+        ws.append([title.upper()])
+        ws.append(["Name", "Subscriptions", "Licences", "Monthly cost", "Annualised cost"])
+        for g in summary[key]:
+            ws.append([g["name"], g["subscriptions"], g["licences"], g["monthly_cost"], g["annualised_cost"]])
+    if summary["unpriced"]:
+        ws.append([])
+        ws.append(["NO PRICE SET FOR"])
+        ws.append(["SKU", "Product", "Plan", "Subscriptions", "Licences"])
+        for u in summary["unpriced"]:
+            ws.append([u["sku_id"], u["sku_name"], u["plan"], u["subscriptions"], u["licences"]])
+
+    wd = wb.create_sheet("All Subscriptions")
+    wd.freeze_panes = "B2"
+    wd.append([label for _, label in COLUMNS])
+    for r in rows:
+        wd.append([r[key] for key, _ in COLUMNS])
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+

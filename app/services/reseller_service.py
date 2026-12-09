@@ -9,7 +9,7 @@ Concrete implementations:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from app.models.google_api import (
     GoogleChangePlanRequest,
@@ -97,4 +97,12 @@ class ResellerService(ABC):
         self, customer_id: str
     ) -> List[GoogleSubscription]:
         """List all subscriptions for a customer."""
+        ...
+
+    @abstractmethod
+    def iter_all_subscriptions(self) -> Iterator[Dict[str, Any]]:
+        """Every subscription on the reseller account (read-only, blocking, paginated), one dict
+        each: customer_id, subscription_id, domain, sku_id, sku_name, plan, status,
+        suspension_reasons (list), seats, assigned_seats, created, term_start, term_end,
+        renewal_type. Dates are ISO strings, or "" when Google gives none."""
         ...

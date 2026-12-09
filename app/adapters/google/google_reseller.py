@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import os
 import threading
-from typing import List, Optional
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterator, List, Optional
 
 import structlog
 from google.oauth2 import service_account
@@ -118,6 +119,14 @@ def _seat_count(plan: dict, seats: dict) -> int:
     if plan.get("isCommitmentPlan") or name.startswith("ANNUAL"):
         return number or seats.get("licensedNumberOfSeats", 0) or 0   # never the 300 cap
     return maximum or number
+
+
+def _ms_to_iso(value) -> str:
+    """Google sends times as epoch milliseconds (a string); "" when absent or unreadable."""
+    try:
+        return datetime.fromtimestamp(int(value) / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
 
 
 class GoogleResellerService(ResellerService):
@@ -398,6 +407,51 @@ class GoogleResellerService(ResellerService):
         except HttpError as e:
             logger.error("google_reseller_change_plan_error", customer_id=customer_id, error=str(e))
             raise
+
+    def iter_all_subscriptions(self) -> Iterator[Dict[str, Any]]:
+        """Read-only walk over every subscription on the reseller account, 100 per page."""
+        import time
+
+        token: Optional[str] = None
+        rate_limit_retries = 0
+        while True:
+            try:
+                resp = self._execute_with_retry(
+                    lambda svc: svc.subscriptions().list(maxResults=100, pageToken=token).execute()
+                )
+            except HttpError as e:
+                limited = e.resp.status == 429 or (e.resp.status == 403 and "quota" in str(e).lower())
+                if limited and rate_limit_retries < 5:
+                    rate_limit_retries += 1
+                    logger.warning("google_reseller_report_rate_limited", retry=rate_limit_retries)
+                    time.sleep(20)
+                    continue
+                logger.error("google_reseller_report_list_error", error=str(e)[:300])
+                raise
+            rate_limit_retries = 0
+            for s in resp.get("subscriptions", []):
+                plan = s.get("plan", {})
+                seats = s.get("seats", {})
+                interval = plan.get("commitmentInterval", {})
+                yield {
+                    "customer_id": s.get("customerId", ""),
+                    "subscription_id": s.get("subscriptionId", ""),
+                    "domain": (s.get("customerDomain") or "").lower(),
+                    "sku_id": s.get("skuId", ""),
+                    "sku_name": s.get("skuName", ""),
+                    "plan": plan.get("planName", ""),
+                    "status": s.get("status", ""),
+                    "suspension_reasons": s.get("suspensionReasons", []) or [],
+                    "seats": _seat_count(plan, seats),
+                    "assigned_seats": seats.get("licensedNumberOfSeats", 0) or 0,
+                    "created": _ms_to_iso(s.get("creationTime")),
+                    "term_start": _ms_to_iso(interval.get("startTime")),
+                    "term_end": _ms_to_iso(interval.get("endTime")),
+                    "renewal_type": (s.get("renewalSettings") or {}).get("renewalType", ""),
+                }
+            token = resp.get("nextPageToken")
+            if not token:
+                return
 
     async def list_subscriptions(
         self, customer_id: str

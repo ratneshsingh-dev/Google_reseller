@@ -89,6 +89,14 @@ class Settings(BaseSettings):
     dashboard_cache_refresh_key: str = ""
     dashboard_cache_max_age_seconds: int = 1800  # beyond this, serve live data instead of risking very stale numbers
 
+    # --- Subscription report (admin console > Reports) ---
+    # Google's API does not return prices, so the partner's own price list goes here as JSON:
+    # {"<skuId or *>": {"FLEXIBLE": 6.0, "ANNUAL_MONTHLY_PAY": 5.1, "ANNUAL_YEARLY_PAY": 61.2}}
+    # FLEXIBLE / ANNUAL_MONTHLY_PAY are per seat per month, ANNUAL_YEARLY_PAY is per seat per year.
+    report_price_table: str = "{}"
+    report_currency: str = "USD"
+    report_cache_seconds: int = 900  # how long one scan of Google's subscription list is reused
+
     @property
     def cors_origin_list(self) -> List[str]:
         """Parse CORS origins from JSON string."""

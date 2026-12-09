@@ -11,7 +11,7 @@ import asyncio
 import random
 import threading
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from app.core.config import get_settings
 from app.core.exceptions import (
@@ -300,3 +300,23 @@ class MockResellerService(ResellerService):
         await asyncio.sleep(0.01)
 
         return list(self._subscriptions.get(customer_id, {}).values())
+
+    def iter_all_subscriptions(self) -> Iterator[Dict[str, Any]]:
+        for subs in list(self._subscriptions.values()):
+            for s in list(subs.values()):
+                yield {
+                    "customer_id": s.customer_id,
+                    "subscription_id": s.subscription_id,
+                    "domain": s.customer_domain,
+                    "sku_id": s.sku_id,
+                    "sku_name": s.sku_name,
+                    "plan": s.plan.plan_name,
+                    "status": s.status,
+                    "suspension_reasons": list(s.suspension_reasons or []),
+                    "seats": s.seats.number_of_seats,
+                    "assigned_seats": s.seats.licensed_number_of_seats,
+                    "created": str(s.creation_time or ""),
+                    "term_start": "",
+                    "term_end": "",
+                    "renewal_type": "",
+                }

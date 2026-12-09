@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reports | Channel Partner Admin</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Roboto+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/style.css">
+  <style>
+    .wrap { max-width: 1250px; margin: 0 auto; padding: 1.5rem 1rem 3rem; font-family: 'Outfit', sans-serif; color: var(--text-primary, #e8eaf6); }
+    .top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }
+    .top h1 { font-size: 1.35rem; margin: 0; }
+    .controls { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+    .controls select, .controls a, .controls button, .controls label { padding: .4rem .7rem; border-radius: 8px; border: 1px solid rgba(255,255,255,.15); background: rgba(255,255,255,.06); color: inherit; font: inherit; font-size: .85rem; text-decoration: none; cursor: pointer; }
+    .controls select option { color: #111; }
+    .controls button.primary { background: #6366f1; border-color: #6366f1; }
+    .controls button:disabled { opacity: .5; cursor: wait; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: .75rem; margin-bottom: 1.25rem; }
+    .card { border: 1px solid rgba(255,255,255,.12); border-radius: 12px; padding: .8rem 1rem; background: rgba(255,255,255,.04); }
+    .card .n { font-size: 1.5rem; font-weight: 700; }
+    .card .l { font-size: .75rem; opacity: .7; text-transform: uppercase; letter-spacing: .04em; }
+    table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+    th, td { padding: .5rem .6rem; text-align: right; border-bottom: 1px solid rgba(255,255,255,.08); white-space: nowrap; }
+    th:first-child, td:first-child { text-align: left; }
+    th { font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; opacity: .7; position: sticky; top: 0; background: var(--bg-primary, #0b0e1a); }
+    .tablewrap { border: 1px solid rgba(255,255,255,.12); border-radius: 12px; overflow: auto; max-height: 420px; margin-bottom: 1.25rem; }
+    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 1rem; }
+    h2 { font-size: 1rem; margin: 1.25rem 0 .5rem; }
+    .note { font-size: .78rem; opacity: .65; margin-top: .5rem; }
+    .warn { border: 1px solid #f59e0b; background: rgba(245,158,11,.1); border-radius: 12px; padding: .8rem 1rem; margin-bottom: 1.25rem; font-size: .85rem; }
+    .msg { padding: 2rem; text-align: center; opacity: .8; }
+    td.txt { text-align: left; }
+  </style>
+</head>
+
+<body>
+  <div class="wrap">
+    <div class="top">
+      <h1>Subscription report</h1>
+      <div class="controls">
+        <select id="partner"><option value="">All partners</option></select>
+        <select id="plan">
+          <option value="">All plans</option><option value="FLEXIBLE">Flexible</option>
+          <option value="ANNUAL_MONTHLY_PAY">Annual (monthly pay)</option><option value="ANNUAL_YEARLY_PAY">Annual (yearly pay)</option>
+          <option value="TRIAL">Trial</option>
+        </select>
+        <select id="status">
+          <option value="">All statuses</option><option value="ACTIVE">Active</option><option value="SUSPENDED">Suspended</option>
+        </select>
+        <label><input type="checkbox" id="refresh"> Fetch fresh from Google</label>
+        <button id="run" class="primary" type="button">Generate report</button>
+        <a id="dl-csv" href="#" style="display:none;">Download CSV</a>
+        <a id="dl-xlsx" href="#" style="display:none;">Download Excel</a>
+        <a href="/static/reseller-admin.html">← Admin panel</a>
+      </div>
+    </div>
+
+    <div id="msg" class="msg">Pick filters and press <b>Generate report</b>. Data is read live from Google.</div>
+    <div id="content" style="display:none;">
+      <div id="warn"></div>
+      <div class="cards" id="cards"></div>
+      <div class="grid2">
+        <div><h2>By plan</h2><div class="tablewrap"><table id="t-plan"></table></div></div>
+        <div><h2>By status</h2><div class="tablewrap"><table id="t-status"></table></div></div>
+        <div><h2>By partner</h2><div class="tablewrap"><table id="t-partner"></table></div></div>
+        <div><h2>By product</h2><div class="tablewrap"><table id="t-sku"></table></div></div>
+      </div>
+      <h2 id="preview-title">Subscriptions</h2>
+      <div class="tablewrap" style="max-height:520px;"><table id="rows"></table></div>
+      <p class="note" id="foot"></p>
+    </div>
+  </div>
+
+  <script>
+    const API = '/api/v1/admin';
+    const $ = id => document.getElementById(id);
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const num = n => Number(n || 0).toLocaleString();
+    let cur = 'USD';
+    const money = n => cur + ' ' + Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+    function query(extra) {
+      const q = new URLSearchParams(extra || {});
+      for (const k of ['partner', 'plan', 'status']) if ($(k).value) q.set(k === 'partner' ? 'reseller_id' : k, $(k).value);
+      return q;
+    }
+
+    function groupTable(id, list) {
+      $(id).innerHTML = '<thead><tr><th>Name</th><th>Subs</th><th>Licences</th><th>Monthly</th><th>12 months</th></tr></thead><tbody>' +
+        list.map(g => `<tr><td>${esc(g.name)}</td><td>${num(g.subscriptions)}</td><td>${num(g.licences)}</td><td>${money(g.monthly_cost)}</td><td>${money(g.annualised_cost)}</td></tr>`).join('') + '</tbody>';
+    }
+
+    function render(d) {
+      const s = d.summary, t = s.totals; cur = s.currency;
+      $('cards').innerHTML = [
+        ['Subscriptions', num(t.subscriptions)], ['Licences', num(t.licences)], ['Assigned to users', num(t.licences_assigned)],
+        ['Monthly cost', money(t.monthly_cost)], ['12-month cost', money(t.annualised_cost)], ['Full term (annual plans)', money(t.term_cost)],
+      ].map(([l, n]) => `<div class="card"><div class="n">${esc(n)}</div><div class="l">${esc(l)}</div></div>`).join('');
+      $('warn').innerHTML = t.unpriced_subscriptions
+        ? `<div class="warn"><b>${num(t.unpriced_subscriptions)} subscriptions have no price set</b>, so their cost is left out of the totals above. Add the price list in the <code>REPORT_PRICE_TABLE</code> setting for: ` +
+          s.unpriced.map(u => `${esc(u.sku_name || u.sku_id)} / ${esc(u.plan)} (${num(u.licences)} licences)`).join(', ') + '.</div>'
+        : '';
+      groupTable('t-plan', s.by_plan); groupTable('t-status', s.by_status); groupTable('t-partner', s.by_partner); groupTable('t-sku', s.by_sku);
+      const cols = d.columns;
+      $('rows').innerHTML = '<thead><tr>' + cols.map(c => `<th>${esc(c.label)}</th>`).join('') + '</tr></thead><tbody>' +
+        d.rows.map(r => '<tr>' + cols.map((c, i) => `<td class="${typeof r[c.key] === 'string' ? 'txt' : ''}">${esc(r[c.key])}</td>`).join('') + '</tr>').join('') + '</tbody>';
+      $('preview-title').textContent = `Subscriptions (first ${num(d.rows.length)} of ${num(d.total_rows)}; download for all)`;
+      $('foot').textContent = `Read from Google at ${new Date(s.generated_at).toLocaleString()}. Prices come from the configured price list; ` +
+        'monthly = licences × price, 12-month = monthly × 12, full term = the whole commitment on annual plans (flexible plans have no fixed term).';
+      for (const [id, fmt] of [['dl-csv', 'csv'], ['dl-xlsx', 'xlsx']]) {
+        $(id).href = API + '/reports/subscriptions?' + query({ format: fmt }); $(id).style.display = '';
+      }
+      $('msg').style.display = 'none'; $('content').style.display = 'block';
+    }
+
+    async function run() {
+      $('run').disabled = true; $('content').style.display = 'none'; $('msg').style.display = 'block';
+      $('msg').textContent = 'Fetching subscriptions from Google… on a large account this takes a few minutes the first time. Please keep this page open.';
+      try {
+        const q = query(); if ($('refresh').checked) q.set('refresh', 'true');
+        const res = await fetch(API + '/reports/subscriptions?' + q, { credentials: 'include' });
+        if (res.status === 401 || res.status === 403) throw new Error('auth');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        render(await res.json()); $('refresh').checked = false;
+      } catch (e) {
+        $('msg').innerHTML = e.message === 'auth'
+          ? 'Please sign in on the <a href="/static/reseller-admin.html">admin panel</a> first, then reopen this page.'
+          : 'Could not build the report (' + esc(e.message) + '). Try again.';
+      } finally { $('run').disabled = false; }
+    }
+
+    (async () => {
+      try {
+        const list = await (await fetch(API + '/resellers', { credentials: 'include' })).json();
+        (Array.isArray(list) ? list : (list.resellers || [])).forEach(r => {
+          const o = document.createElement('option'); o.value = r.reseller_id; o.textContent = `${r.company_name} (${r.reseller_id})`; $('partner').appendChild(o);
+        });
+      } catch (e) { /* partner filter is optional */ }
+      $('run').onclick = run;
+    })();
+  </script>
+</body>
+
+</html>
