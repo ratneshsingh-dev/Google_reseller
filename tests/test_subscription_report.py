@@ -9,7 +9,7 @@ import pytest
 
 from app.core.auth_middleware import require_admin
 from app.core.config import get_settings
-from app.dependencies import get_company_repo, get_reseller_repo, get_reseller_service
+from app.dependencies import get_company_repo, get_report_snapshot_repo, get_reseller_repo, get_reseller_service
 from app.models.database import CompanyDocument
 from app.models.google_api import GoogleSubscription, GoogleSubscriptionPlan, GoogleSubscriptionSeats
 from app.models.reseller_models import ResellerDocument
@@ -78,6 +78,7 @@ def seeded():
         get_company_repo().create(CompanyDocument(
             company_id=f"co-{cust}", company_name=f"Co {cust}", primary_domain=dom,
             google_customer_id=cust, reseller_id="RSL-A"))
+    subscription_report.refresh_snapshot(svc, get_company_repo(), get_reseller_repo(), get_report_snapshot_repo())
     yield
     subscription_report.reset_cache()
 
@@ -142,17 +143,59 @@ class TestSubscriptionReport:
         assert wb.sheetnames == ["Summary", "All Subscriptions"]
         assert len(list(wb["All Subscriptions"].iter_rows())) == 5
 
-    def test_one_scan_is_reused_until_refresh(self, admin_client, seeded, monkeypatch):
-        svc = get_reseller_service()
-        calls = {"n": 0}
-        real = svc.iter_all_subscriptions
+    def test_report_never_calls_google(self, admin_client, seeded, monkeypatch):
+        def boom():
+            raise AssertionError("the page must read the stored snapshot, not Google")
+        monkeypatch.setattr(get_reseller_service(), "iter_all_subscriptions", boom)
+        assert admin_client.get(URL).json()["summary"]["totals"]["subscriptions"] == 4
+        assert admin_client.get(URL + "?format=csv").status_code == 200
 
-        def counting():
-            calls["n"] += 1
-            return real()
-        monkeypatch.setattr(svc, "iter_all_subscriptions", counting)
-        admin_client.get(URL)
-        admin_client.get(URL + "?format=csv")
-        assert calls["n"] == 1
-        admin_client.get(URL + "?refresh=true")
-        assert calls["n"] == 2
+    def test_before_the_first_daily_run_there_is_a_clear_message(self, admin_client):
+        subscription_report.reset_cache()
+        body = admin_client.get(URL).json()
+        assert body["snapshot_ready"] is False and "daily" in body["message"]
+        assert admin_client.get(URL + "?format=csv").status_code == 404
+
+
+class TestDailyJob:
+    JOB = "/api/v1/admin/reports/internal/refresh-subscription-report"
+
+    @pytest.fixture
+    def key(self, monkeypatch):
+        monkeypatch.setenv("DASHBOARD_CACHE_REFRESH_KEY", "daily-secret")
+        get_settings.cache_clear()
+        return {"X-Refresh-Key": "daily-secret"}
+
+    def test_refuses_without_or_with_the_wrong_key(self, client, key):
+        assert client.post(self.JOB).status_code == 403
+        assert client.post(self.JOB, headers={"X-Refresh-Key": "nope"}).status_code == 403
+
+    def test_refuses_when_no_key_is_configured(self, client, monkeypatch):
+        monkeypatch.setenv("DASHBOARD_CACHE_REFRESH_KEY", "")
+        get_settings.cache_clear()
+        assert client.post(self.JOB, headers={"X-Refresh-Key": ""}).status_code == 503
+
+    def test_stores_the_snapshot_with_the_company_attached(self, client, seeded, key):
+        subscription_report.reset_cache()
+        body = client.post(self.JOB, headers=key).json()
+        assert body["status"] == "ok" and body["subscriptions"] == 4
+        meta, subs = get_report_snapshot_repo().load()
+        assert meta["count"] == 4
+        assert {s["domain"]: s["company_name"] for s in subs}["one.test"] == "Co C1"
+
+
+class TestSnapshotStorage:
+    def test_large_snapshots_are_chunked_and_old_generations_are_cleaned_up(self):
+        from app.repositories import report_snapshot_repository as r
+        from app.repositories.firestore_client import InMemoryStore
+
+        repo = r.ReportSnapshotRepository(InMemoryStore())
+        subs = [{"subscription_id": str(i)} for i in range(r.CHUNK_SIZE * 2 + 5)]
+        meta = repo.save(subs, {})
+        assert meta["chunks"] == 3
+        assert len(repo.load()[1]) == len(subs)
+        for _ in range(3):
+            repo.save(subs[:10], {})
+        docs = repo._store.list_all(r.COLLECTION)
+        assert len(docs) <= 1 + 1 + 1 + 1   # meta + current + previous generation (one chunk each)
+        assert len(repo.load()[1]) == 10

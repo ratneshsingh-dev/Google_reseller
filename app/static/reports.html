@@ -49,15 +49,15 @@
         <select id="status">
           <option value="">All statuses</option><option value="ACTIVE">Active</option><option value="SUSPENDED">Suspended</option>
         </select>
-        <label><input type="checkbox" id="refresh"> Fetch fresh from Google</label>
-        <button id="run" class="primary" type="button">Generate report</button>
+        <button id="run" class="primary" type="button">Apply filters</button>
         <a id="dl-csv" href="#" style="display:none;">Download CSV</a>
         <a id="dl-xlsx" href="#" style="display:none;">Download Excel</a>
         <a href="/static/reseller-admin.html">← Admin panel</a>
       </div>
     </div>
 
-    <div id="msg" class="msg">Pick filters and press <b>Generate report</b>. Data is read live from Google.</div>
+    <div id="updated" class="note" style="margin:-.25rem 0 .75rem;"></div>
+    <div id="msg" class="msg">Loading…</div>
     <div id="content" style="display:none;">
       <div id="warn"></div>
       <div class="cards" id="cards"></div>
@@ -94,6 +94,7 @@
 
     function render(d) {
       const s = d.summary, t = s.totals; cur = s.currency;
+      $('updated').textContent = 'Data fetched from Google on ' + new Date(s.generated_at).toLocaleString() + ' (updated automatically once a day)';
       $('cards').innerHTML = [
         ['Subscriptions', num(t.subscriptions)], ['Licences', num(t.licences)], ['Assigned to users', num(t.licences_assigned)],
         ['Monthly cost', money(t.monthly_cost)], ['12-month cost', money(t.annualised_cost)], ['Full term (annual plans)', money(t.term_cost)],
@@ -107,7 +108,7 @@
       $('rows').innerHTML = '<thead><tr>' + cols.map(c => `<th>${esc(c.label)}</th>`).join('') + '</tr></thead><tbody>' +
         d.rows.map(r => '<tr>' + cols.map((c, i) => `<td class="${typeof r[c.key] === 'string' ? 'txt' : ''}">${esc(r[c.key])}</td>`).join('') + '</tr>').join('') + '</tbody>';
       $('preview-title').textContent = `Subscriptions (first ${num(d.rows.length)} of ${num(d.total_rows)}; download for all)`;
-      $('foot').textContent = `Read from Google at ${new Date(s.generated_at).toLocaleString()}. Prices come from the configured price list; ` +
+      $('foot').textContent = 'Prices come from the configured price list; ' +
         'monthly = licences × price, 12-month = monthly × 12, full term = the whole commitment on annual plans (flexible plans have no fixed term).';
       for (const [id, fmt] of [['dl-csv', 'csv'], ['dl-xlsx', 'xlsx']]) {
         $(id).href = API + '/reports/subscriptions?' + query({ format: fmt }); $(id).style.display = '';
@@ -117,13 +118,14 @@
 
     async function run() {
       $('run').disabled = true; $('content').style.display = 'none'; $('msg').style.display = 'block';
-      $('msg').textContent = 'Fetching subscriptions from Google… on a large account this takes a few minutes the first time. Please keep this page open.';
+      $('msg').textContent = 'Loading…';
       try {
-        const q = query(); if ($('refresh').checked) q.set('refresh', 'true');
-        const res = await fetch(API + '/reports/subscriptions?' + q, { credentials: 'include' });
+        const res = await fetch(API + '/reports/subscriptions?' + query(), { credentials: 'include' });
         if (res.status === 401 || res.status === 403) throw new Error('auth');
         if (!res.ok) throw new Error('HTTP ' + res.status);
-        render(await res.json()); $('refresh').checked = false;
+        const d = await res.json();
+        if (!d.snapshot_ready) { $('msg').textContent = d.message; return; }
+        render(d);
       } catch (e) {
         $('msg').innerHTML = e.message === 'auth'
           ? 'Please sign in on the <a href="/static/reseller-admin.html">admin panel</a> first, then reopen this page.'
@@ -139,6 +141,8 @@
         });
       } catch (e) { /* partner filter is optional */ }
       $('run').onclick = run;
+      for (const k of ['partner', 'plan', 'status']) $(k).onchange = run;
+      run();
     })();
   </script>
 </body>

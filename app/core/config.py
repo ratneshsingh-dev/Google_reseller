@@ -95,7 +95,6 @@ class Settings(BaseSettings):
     # FLEXIBLE / ANNUAL_MONTHLY_PAY are per seat per month, ANNUAL_YEARLY_PAY is per seat per year.
     report_price_table: str = "{}"
     report_currency: str = "USD"
-    report_cache_seconds: int = 900  # how long one scan of Google's subscription list is reused
 
     @property
     def cors_origin_list(self) -> List[str]:

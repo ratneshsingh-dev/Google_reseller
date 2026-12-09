@@ -1,23 +1,31 @@
 """
-Admin report routes (admin session cookie required).
+Admin report routes.
 
-GET /api/v1/admin/reports/subscriptions
-    Every subscription on the reseller account as Google reports it, joined with our partner and
-    company records, with a cost estimate per subscription.
+GET  /api/v1/admin/reports/subscriptions
+    The subscription report (admin session cookie): every subscription Google reports for the
+    reseller account, joined with our partner/company records, with a cost estimate each. It reads
+    the snapshot stored by the daily job, so it answers in seconds and never calls Google itself.
     format=json (summary + preview rows, default) | csv | xlsx
+POST /api/v1/admin/reports/internal/refresh-subscription-report
+    The daily job (Cloud Scheduler, header X-Refresh-Key): walks Google and stores a new snapshot.
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
-from fastapi.responses import Response, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from app.core.auth_middleware import require_admin
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.dependencies import get_company_repo, get_reseller_repo, get_reseller_service
+from app.dependencies import (
+    get_company_repo,
+    get_report_snapshot_repo,
+    get_reseller_repo,
+    get_reseller_service,
+)
 from app.services import subscription_report as report
 from app.services.report_pricing import PriceBook
 
@@ -25,25 +33,25 @@ logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1/admin/reports", tags=["Admin — Reports"])
 
+NO_SNAPSHOT = "The first daily Google fetch has not run yet, so there is no data to report on."
 
-@router.get("/subscriptions", summary="Subscription report with cost estimate (read-only, live from Google)")
+
+@router.get("/subscriptions", summary="Subscription report with cost estimate (from the daily Google fetch)")
 def subscription_report(
     reseller_id: Optional[str] = Query(None, description="Only this partner's domains"),
     plan: Optional[str] = Query(None, pattern="^(FLEXIBLE|ANNUAL|ANNUAL_MONTHLY_PAY|ANNUAL_YEARLY_PAY|TRIAL)$"),
     status: Optional[str] = Query(None, pattern="^(ACTIVE|SUSPENDED|CANCELLED|PENDING)$"),
     format: str = Query("json", pattern="^(json|csv|xlsx)$"),
-    refresh: bool = Query(False, description="Scan Google again instead of reusing a recent scan"),
     preview_rows: int = Query(200, ge=0, le=1000),
     admin=Depends(require_admin),
 ):
-    """The first call after the cache expires walks Google's whole subscription list, which takes
-    a few minutes on a large account; after that the same data is reused for a few minutes."""
-    settings = get_settings()
-    prices = PriceBook.from_settings(settings)
-    snap = report.get_snapshot(
-        get_reseller_service(), get_company_repo(), get_reseller_repo(),
-        refresh=refresh, max_age_seconds=settings.report_cache_seconds,
-    )
+    snap = report.load_snapshot(get_report_snapshot_repo())
+    if snap is None:
+        if format == "json":
+            return JSONResponse({"snapshot_ready": False, "message": NO_SNAPSHOT})
+        raise HTTPException(404, NO_SNAPSHOT)
+
+    prices = PriceBook.from_settings(get_settings())
     rows = report.build_rows(snap, prices, reseller_id=reseller_id, plan=plan, status=status)
     logger.info("subscription_report", admin=admin.get("email"), format=format, rows=len(rows))
 
@@ -60,8 +68,29 @@ def subscription_report(
             headers={"Content-Disposition": 'attachment; filename="subscription_report.xlsx"'},
         )
     return {
+        "snapshot_ready": True,
         "summary": summary,
         "columns": [{"key": k, "label": label} for k, label in report.COLUMNS],
         "rows": rows[:preview_rows],
         "total_rows": len(rows),
     }
+
+
+@router.post(
+    "/internal/refresh-subscription-report",
+    summary="Fetch every subscription from Google and store it (called by the daily scheduled job)",
+    include_in_schema=False,
+)
+def refresh_subscription_report(request: Request) -> dict:
+    """Same shared secret as the dashboard cache refresh; there is no browser session here."""
+    settings = get_settings()
+    if not settings.dashboard_cache_refresh_key:
+        raise HTTPException(503, "dashboard_cache_refresh_key is not configured.")
+    if request.headers.get("X-Refresh-Key") != settings.dashboard_cache_refresh_key:
+        raise HTTPException(403, "Invalid or missing X-Refresh-Key.")
+
+    meta = report.refresh_snapshot(
+        get_reseller_service(), get_company_repo(), get_reseller_repo(), get_report_snapshot_repo()
+    )
+    logger.info("subscription_report_refreshed", subscriptions=meta["count"], chunks=meta["chunks"])
+    return {"status": "ok", "subscriptions": meta["count"], "generated_at": meta["generated_at"]}

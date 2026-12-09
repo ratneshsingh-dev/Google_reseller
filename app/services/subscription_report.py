@@ -1,9 +1,8 @@
 """Subscription report: what Google says each customer has, who it belongs to, and what it costs.
 
-One scan of Google's subscription list takes minutes on a large account, so the result is kept in
-memory and reused for `report_cache_seconds` (viewing the summary and then downloading the file
-costs one scan, not two). Prices are applied after the scan, so changing the price table needs no
-rescan.
+Walking Google's subscription list takes minutes on a large account, so a scheduled job does it
+once a day and stores the result (see ReportSnapshotRepository); the Reports page only reads that.
+Prices are applied when a report is built, so changing the price table needs no new scan.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ import io
 import threading
 import time
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
@@ -35,37 +34,65 @@ COLUMNS = [
 @dataclass
 class Snapshot:
     generated_at: datetime
-    subscriptions: List[Dict[str, Any]]
-    company_by_customer: Dict[str, Dict[str, str]]
+    subscriptions: List[Dict[str, Any]]   # each already carries company_name and reseller_id
     partner_names: Dict[str, str]
-    taken: float = field(default_factory=time.monotonic)
+
+
+def refresh_snapshot(reseller_service, company_repo, reseller_repo, snapshot_repo) -> Dict[str, Any]:
+    """The daily job: walk Google's whole subscription list, attach our company/partner to each
+    subscription, and store it. Takes minutes on a large account, so it runs from a scheduler, never
+    from a page load."""
+    companies: Dict[str, Dict[str, str]] = {}
+    for c in company_repo.list_all():
+        if c.google_customer_id:
+            companies[c.google_customer_id] = {"name": c.company_name, "reseller_id": c.reseller_id or ""}
+    subs = []
+    for s in reseller_service.iter_all_subscriptions():
+        company = companies.get(s["customer_id"])
+        s["company_name"] = company["name"] if company else ""
+        s["reseller_id"] = company["reseller_id"] if company else ""
+        subs.append(s)
+    partners = {r.reseller_id: r.company_name for r in reseller_repo.list_all()}
+    meta = snapshot_repo.save(subs, partners)
+    _drop_cache()
+    return meta
 
 
 _lock = threading.Lock()
-_snapshot: Optional[Snapshot] = None
+_cached: Optional[Dict[str, Any]] = None   # {"generation": ..., "snapshot": Snapshot, "checked": monotonic}
+META_RECHECK_SECONDS = 60
 
 
-def reset_cache() -> None:
-    global _snapshot
+def _drop_cache() -> None:
+    global _cached
     with _lock:
-        _snapshot = None
+        _cached = None
 
 
-def get_snapshot(reseller_service, company_repo, reseller_repo, *, refresh: bool = False,
-                 max_age_seconds: int = 900) -> Snapshot:
-    """The current scan, reusing a recent one. Concurrent callers wait for the one scan in
-    progress instead of each starting their own."""
-    global _snapshot
+reset_cache = _drop_cache
+
+
+def load_snapshot(snapshot_repo) -> Optional[Snapshot]:
+    """The stored snapshot, or None before the first daily run. Parsing 40 chunks takes a few
+    seconds, so a loaded copy is kept in memory and only replaced when the stored generation changes
+    (checked at most once a minute)."""
+    global _cached
     with _lock:
-        snap = _snapshot
-        if refresh or snap is None or time.monotonic() - snap.taken > max_age_seconds:
-            subs = list(reseller_service.iter_all_subscriptions())
-            companies: Dict[str, Dict[str, str]] = {}
-            for c in company_repo.list_all():
-                if c.google_customer_id:
-                    companies[c.google_customer_id] = {"name": c.company_name, "reseller_id": c.reseller_id or ""}
-            partners = {r.reseller_id: r.company_name for r in reseller_repo.list_all()}
-            snap = _snapshot = Snapshot(datetime.now(timezone.utc), subs, companies, partners)
+        c = _cached
+        if c and time.monotonic() - c["checked"] < META_RECHECK_SECONDS:
+            return c["snapshot"]
+        meta = snapshot_repo.meta()
+        if not meta:
+            return None
+        if c and c["generation"] == meta["generation"]:
+            c["checked"] = time.monotonic()
+            return c["snapshot"]
+        loaded = snapshot_repo.load()
+        if not loaded:
+            return None
+        meta, subs = loaded
+        snap = Snapshot(datetime.fromisoformat(meta["generated_at"]), subs, meta.get("partner_names", {}))
+        _cached = {"generation": meta["generation"], "snapshot": snap, "checked": time.monotonic()}
         return snap
 
 
@@ -78,8 +105,7 @@ def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] 
     want_plan = normalise_plan(plan) if plan else None
     rows: List[Dict[str, Any]] = []
     for s in snap.subscriptions:
-        company = snap.company_by_customer.get(s["customer_id"])
-        rid = company["reseller_id"] if company else ""
+        rid = s.get("reseller_id", "")
         if reseller_id and rid != reseller_id:
             continue
         plan_name = normalise_plan(s["plan"])
@@ -90,7 +116,7 @@ def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] 
         cost = prices.estimate(s["sku_id"], s["plan"], s["seats"])
         rows.append({
             "domain": s["domain"],
-            "company_name": company["name"] if company else "",
+            "company_name": s.get("company_name", ""),
             "partner": snap.partner_names.get(rid, rid) if rid else NOT_ON_PLATFORM,
             "reseller_id": rid,
             "plan": plan_name,
