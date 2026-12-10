@@ -117,7 +117,10 @@ def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] 
             continue
         if status and s["status"] != status:
             continue
-        cost = prices.estimate(s["sku_id"], s["plan"], s["seats"])
+        # A suspended Flexible subscription is not billed. A suspended Annual one still is,
+        # because the licences are committed for the whole term.
+        billable = 0 if plan_name == "FLEXIBLE" and s["status"] == "SUSPENDED" else s["seats"]
+        cost = prices.estimate(s["sku_id"], s["plan"], billable)
         rows.append({
             "domain": s["domain"],
             "company_name": s.get("company_name", ""),
@@ -162,6 +165,21 @@ def _group(rows: Iterable[Dict[str, Any]], key: str) -> List[Dict[str, Any]]:
     return sorted(out, key=lambda g: -g["licences"])
 
 
+def _suspended_calculation(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """How the suspended cost is made up: licences x rate per plan (Flexible is charged at 0)."""
+    acc: Dict[tuple, Dict[str, Any]] = {}
+    for r in rows:
+        if r["status"] != "SUSPENDED":
+            continue
+        rate = 0.0 if r["plan"] == "FLEXIBLE" else r["price_per_seat"]
+        g = acc.setdefault((r["plan"], str(rate)), {"plan": r["plan"], "rate": rate, "subscriptions": 0, "licences": 0, "monthly_cost": 0.0})
+        g["subscriptions"] += 1
+        g["licences"] += r["licences"]
+        g["monthly_cost"] += _num(r["monthly_cost"])
+    out = [{**g, "monthly_cost": round(g["monthly_cost"], 2)} for g in acc.values()]
+    return sorted(out, key=lambda g: g["plan"])
+
+
 def summarize(rows: List[Dict[str, Any]], snap: Snapshot, prices: PriceBook) -> Dict[str, Any]:
     unpriced = [r for r in rows if r["cost_note"]]
     unpriced_skus: Dict[str, Dict[str, Any]] = {}
@@ -186,6 +204,7 @@ def summarize(rows: List[Dict[str, Any]], snap: Snapshot, prices: PriceBook) -> 
         "by_status": _group(rows, "status"),
         "by_partner": _group(rows, "partner"),
         "by_sku": _group(rows, "sku_name"),
+        "suspended": _suspended_calculation(rows),
         "unpriced": sorted(unpriced_skus.values(), key=lambda u: -u["licences"]),
     }
 

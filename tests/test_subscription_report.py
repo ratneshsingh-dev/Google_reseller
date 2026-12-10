@@ -119,7 +119,7 @@ class TestSubscriptionReport:
         body = admin_client.get(URL).json()
         t = body["summary"]["totals"]
         assert t["subscriptions"] == 4 and t["licences"] == 11
-        assert t["monthly_cost"] == 6 * 3 + 5 * 2 + 6 * 1 + 6 * 5
+        assert t["monthly_cost"] == 6 * 3 + 5 * 2 + 6 * 5   # three.test: suspended Flexible, not billed
         assert t["term_cost"] == 120.0
         assert t["unpriced_subscriptions"] == 0
 
@@ -128,6 +128,19 @@ class TestSubscriptionReport:
         assert rows["one.test"]["partner"] == "Partner A" and rows["one.test"]["company_name"] == "Co C1"
         assert rows["one.test"]["monthly_cost"] == 18.0 and rows["one.test"]["licences"] == 3
         assert rows["other.test"]["partner"] == subscription_report.NOT_ON_PLATFORM
+
+    def test_suspended_annual_is_still_billed_but_suspended_flexible_is_not(self):
+        from datetime import datetime
+        base = dict(customer_id="c", subscription_id="s", sku_id="SKU-A", sku_name="W", status="SUSPENDED",
+                    suspension_reasons=[], seats=2, assigned_seats=0, created="", term_start="", term_end="",
+                    renewal_type="", reseller_id="", company_name="")
+        snap = subscription_report.Snapshot(datetime(2026, 12, 1), [
+            {**base, "domain": "a.test", "plan": "ANNUAL"}, {**base, "domain": "f.test", "plan": "FLEXIBLE"}], {})
+        rows = subscription_report.build_rows(snap, PriceBook(PRICES, "INR"))
+        assert [(r["domain"], r["monthly_cost"], r["licences"]) for r in rows] == [("a.test", 10.0, 2), ("f.test", 0.0, 2)]
+        calc = subscription_report.summarize(rows, snap, PriceBook(PRICES, "INR"))["suspended"]
+        assert [(g["plan"], g["rate"], g["licences"], g["monthly_cost"]) for g in calc] == [
+            ("ANNUAL_MONTHLY_PAY", 5.0, 2, 10.0), ("FLEXIBLE", 0.0, 2, 0.0)]
 
     def test_without_prices_cost_stays_blank_and_is_flagged(self, admin_client, seeded):
         body = admin_client.get(URL).json()

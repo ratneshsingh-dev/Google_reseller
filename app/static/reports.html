@@ -102,6 +102,10 @@
           <div class="panel-box"><h2>By product</h2><table id="t-sku"></table></div>
           <div class="panel-box" id="box-partner"><h2>By partner</h2><table id="t-partner"></table></div>
         </div>
+        <div class="panel-box" id="box-susp" style="margin-bottom:1.25rem; display:none;">
+          <h2>Suspended: how the cost is calculated</h2>
+          <table id="t-susp"></table>
+        </div>
         <div class="panel-box">
           <h2>Subscriptions</h2>
           <table id="rows"></table>
@@ -150,7 +154,7 @@
         $('title').textContent = d.scoped_partner + ' subscription report';
         $('partner').style.display = $('box-partner').style.display = 'none';
       }
-      $('updated').textContent = 'Data fetched from Google on ' + new Date(s.generated_at).toLocaleString() + ' · updated once a day';
+      $('updated').textContent = 'Data fetched from Google on ' + new Date(s.generated_at).toLocaleString() + ' · updated once a day · Suspended Flexible is not billed (₹0); suspended Annual is billed';
       const cost = n => t.priced_subscriptions ? money(n) : '—';
       $('cards').innerHTML = [
         ['Subscriptions', num(t.subscriptions)], ['Licences', num(t.licences)], ['Assigned to users', num(t.licences_assigned)],
@@ -161,6 +165,13 @@
           s.unpriced.map(u => `${esc(u.sku_name || u.sku_id)} / ${esc(PLAN[u.plan] || u.plan)}`).join(', ') + '.</div>'
         : '';
       groupTable('t-plan', s.by_plan); groupTable('t-status', s.by_status); groupTable('t-partner', s.by_partner); groupTable('t-sku', s.by_sku);
+
+      const susp = s.suspended || [];
+      $('box-susp').style.display = susp.length ? '' : 'none';
+      const calc = g => g.rate === '' ? 'price not set' : `${num(g.licences)} × ${money(g.rate)}` + (g.plan === 'FLEXIBLE' ? ' (not billed)' : ' (billed)');
+      $('t-susp').innerHTML = '<thead><tr><th>Plan</th><th>Subs</th><th>Licences</th><th>Calculation</th><th>Monthly</th></tr></thead><tbody>' +
+        susp.map(g => `<tr><td>${esc(PLAN[g.plan] || g.plan)}</td><td>${num(g.subscriptions)}</td><td>${num(g.licences)}</td><td>${esc(calc(g))}</td><td>${money(g.monthly_cost)}</td></tr>`).join('') +
+        `<tr><td><b>Total suspended</b></td><td>${num(susp.reduce((a, g) => a + g.subscriptions, 0))}</td><td>${num(susp.reduce((a, g) => a + g.licences, 0))}</td><td></td><td><b>${money(susp.reduce((a, g) => a + g.monthly_cost, 0))}</b></td></tr></tbody>`;
 
       const cell = (label, html, cls) => `<td data-label="${label}" class="${cls || ''}">${html}</td>`;
       $('rows').innerHTML = '<colgroup><col style="width:30%"><col style="width:22%"><col style="width:12%"><col style="width:11%"><col style="width:13%"><col style="width:12%"></colgroup>' +
