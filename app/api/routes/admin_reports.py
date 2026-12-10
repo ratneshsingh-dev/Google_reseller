@@ -5,7 +5,8 @@ GET  /api/v1/admin/reports/subscriptions
     The subscription report (admin session cookie): every subscription Google reports for the
     reseller account, joined with our partner/company records, with a cost estimate each. It reads
     the snapshot stored by the daily job, so it answers in seconds and never calls Google itself.
-    format=json (summary + preview rows, default) | csv | xlsx
+    format=json (summary + one page of rows, default) | csv | xlsx
+    With the report_reseller_id setting, everything is limited to that partner.
 POST /api/v1/admin/reports/internal/refresh-subscription-report
     The daily job (Cloud Scheduler, header X-Refresh-Key): walks Google and stores a new snapshot.
 """
@@ -42,7 +43,9 @@ def subscription_report(
     plan: Optional[str] = Query(None, pattern="^(FLEXIBLE|ANNUAL|ANNUAL_MONTHLY_PAY|ANNUAL_YEARLY_PAY|TRIAL)$"),
     status: Optional[str] = Query(None, pattern="^(ACTIVE|SUSPENDED|CANCELLED|PENDING)$"),
     format: str = Query("json", pattern="^(json|csv|xlsx)$"),
-    preview_rows: int = Query(200, ge=0, le=1000),
+    q: Optional[str] = Query(None, max_length=100, description="Part of a domain or company name"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
     admin=Depends(require_admin),
 ):
     snap = report.load_snapshot(get_report_snapshot_repo())
@@ -51,8 +54,12 @@ def subscription_report(
             return JSONResponse({"snapshot_ready": False, "message": NO_SNAPSHOT})
         raise HTTPException(404, NO_SNAPSHOT)
 
-    prices = PriceBook.from_settings(get_settings())
-    rows = report.build_rows(snap, prices, reseller_id=reseller_id, plan=plan, status=status)
+    settings = get_settings()
+    scope = settings.report_reseller_id
+    prices = PriceBook.from_settings(settings)
+    rows = report.build_rows(
+        snap, prices, reseller_id=scope or reseller_id, plan=plan, status=status, search=q
+    )
     # The real dependency returns a user object; tests override it with a dict.
     email = getattr(admin, "email", "") or (admin.get("email", "") if isinstance(admin, dict) else "")
     logger.info("subscription_report", admin=email, format=format, rows=len(rows))
@@ -73,8 +80,11 @@ def subscription_report(
         "snapshot_ready": True,
         "summary": summary,
         "columns": [{"key": k, "label": label} for k, label in report.COLUMNS],
-        "rows": rows[:preview_rows],
+        "rows": rows[(page - 1) * page_size:page * page_size],
         "total_rows": len(rows),
+        "page": page,
+        "page_size": page_size,
+        "scoped_partner": snap.partner_names.get(scope, scope) if scope else "",
     }
 
 

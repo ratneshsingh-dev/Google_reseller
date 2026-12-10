@@ -94,7 +94,9 @@ class Settings(BaseSettings):
     # {"<skuId or *>": {"FLEXIBLE": 6.0, "ANNUAL_MONTHLY_PAY": 5.1, "ANNUAL_YEARLY_PAY": 61.2}}
     # FLEXIBLE / ANNUAL_MONTHLY_PAY are per seat per month, ANNUAL_YEARLY_PAY is per seat per year.
     report_price_table: str = "{}"
-    report_currency: str = "USD"
+    report_currency: str = "INR"
+    # When set to a partner ID, the Reports page and its downloads show only that partner's domains.
+    report_reseller_id: str = ""
 
     @property
     def cors_origin_list(self) -> List[str]:

@@ -141,6 +141,18 @@ class TestSubscriptionReport:
         assert admin_client.get(URL + "?plan=ANNUAL_MONTHLY_PAY").json()["total_rows"] == 1
         assert admin_client.get(URL + "?status=SUSPENDED").json()["total_rows"] == 1
 
+    def test_pages_and_search(self, admin_client, seeded):
+        body = admin_client.get(URL + "?page=2&page_size=3").json()
+        assert body["total_rows"] == 4 and [r["domain"] for r in body["rows"]] == ["two.test"]
+        assert admin_client.get(URL + "?q=THREE").json()["total_rows"] == 1
+
+    def test_scoped_to_one_partner(self, admin_client, seeded, monkeypatch):
+        monkeypatch.setenv("REPORT_RESELLER_ID", "RSL-A")
+        get_settings.cache_clear()
+        body = admin_client.get(URL + "?reseller_id=RSL-OTHER").json()
+        assert body["total_rows"] == 3 and body["scoped_partner"] == "Partner A"
+        assert "other.test" not in admin_client.get(URL + "?format=csv").text
+
     def test_csv_download(self, admin_client, seeded, priced):
         resp = admin_client.get(URL + "?format=csv")
         assert resp.status_code == 200 and "attachment" in resp.headers["content-disposition"]

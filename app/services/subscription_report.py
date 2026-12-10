@@ -101,12 +101,16 @@ def _money(value: Optional[float]):
 
 
 def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] = None,
-               plan: Optional[str] = None, status: Optional[str] = None) -> List[Dict[str, Any]]:
+               plan: Optional[str] = None, status: Optional[str] = None,
+               search: Optional[str] = None) -> List[Dict[str, Any]]:
+    needle = (search or "").strip().lower()
     want_plan = normalise_plan(plan) if plan else None
     rows: List[Dict[str, Any]] = []
     for s in snap.subscriptions:
         rid = s.get("reseller_id", "")
         if reseller_id and rid != reseller_id:
+            continue
+        if needle and needle not in s["domain"].lower() and needle not in s.get("company_name", "").lower():
             continue
         plan_name = normalise_plan(s["plan"])
         if want_plan and plan_name != want_plan:
