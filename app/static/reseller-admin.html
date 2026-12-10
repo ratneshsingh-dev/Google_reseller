@@ -49,26 +49,19 @@
           <img id="user-avatar" src="" alt="avatar" class="user-avatar">
           <span id="user-display-name" class="user-name"></span>
         </div>
-        <button class="btn btn-secondary" id="btn-manage-admins" onclick="openAdminUsersModal()" style="padding:0.35rem 0.8rem;font-size:0.8rem;display:none;">
-          👥 Manage Admins
-        </button>
-        <a href="/static/licence-usage.html" class="btn btn-secondary" style="padding:0.35rem 0.8rem;font-size:0.8rem;">
-          📈 Licence Usage
-        </a>
-        <a href="/static/reports.html" class="btn btn-secondary" style="padding:0.35rem 0.8rem;font-size:0.8rem;">
-          📊 Reports
-        </a>
-        <a href="/static/admin-failures.html" class="btn btn-secondary" style="padding:0.35rem 0.8rem;font-size:0.8rem;">
-          ⚠️ Failed Admins <span id="failed-admins-count" style="display:none;margin-left:.3rem;padding:0 .4rem;border-radius:999px;background:#ef4444;color:#fff;font-size:.72rem;"></span>
-        </a>
-        <a href="/static/index.html" class="btn btn-secondary" style="padding:0.35rem 0.8rem;font-size:0.8rem;">
-          ← Main Panel
-        </a>
-        <button class="btn btn-secondary" id="btn-logout" onclick="handleLogout()" style="padding:0.35rem 0.8rem;font-size:0.8rem;">
-          🚪 Logout
-        </button>
       </div>
     </header>
+
+    <!-- Sidebar -->
+    <aside class="side-nav">
+      <a href="/static/reseller-admin.html" class="side-item on">🏠 Dashboard</a>
+      <button type="button" class="side-item" id="btn-manage-admins" onclick="openAdminUsersModal()" style="display:none;">👥 Manage Admins</button>
+      <a href="/static/licence-usage.html" class="side-item">📈 Licence Usage</a>
+      <a href="/static/reports.html" class="side-item">📊 Reports</a>
+      <a href="/static/admin-failures.html" class="side-item">⚠️ Failed Admins <span id="failed-admins-count" style="display:none;margin-left:.3rem;padding:0 .4rem;border-radius:999px;background:#ef4444;color:#fff;font-size:.72rem;"></span></a>
+      <a href="/static/index.html" class="side-item">← Main Panel</a>
+      <button type="button" class="side-item side-logout" id="btn-logout" onclick="handleLogout()">🚪 Logout</button>
+    </aside>
 
     <!-- Summary Stats Bar -->
     <div class="stats-bar" id="stats-bar">
