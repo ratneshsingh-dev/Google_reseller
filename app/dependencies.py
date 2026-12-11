@@ -24,6 +24,7 @@ from app.repositories.admin_repository import AdminRepository
 from app.repositories.job_repository import JobRepository
 from app.repositories.notification_repository import NotificationRepository
 from app.repositories.report_snapshot_repository import ReportSnapshotRepository
+from app.repositories.restricted_domain_repository import RestrictedDomainRepository
 from app.repositories.reseller_repository import ResellerRepository
 from app.repositories.subscription_repository import SubscriptionRepository
 from app.services.directory_service import DirectoryService
@@ -118,6 +119,11 @@ def get_report_snapshot_repo() -> ReportSnapshotRepository:
 
 
 @lru_cache()
+def get_restricted_domain_repo() -> RestrictedDomainRepository:
+    return RestrictedDomainRepository(get_store())
+
+
+@lru_cache()
 def get_notification_repo() -> NotificationRepository:
     return NotificationRepository(get_store())
 
@@ -205,6 +211,7 @@ def reset_dependencies() -> None:
     get_job_repo.cache_clear()
     get_dashboard_cache_repo.cache_clear()
     get_report_snapshot_repo.cache_clear()
+    get_restricted_domain_repo.cache_clear()
     get_notification_repo.cache_clear()
     get_reseller_repo.cache_clear()
     get_audit_repo.cache_clear()

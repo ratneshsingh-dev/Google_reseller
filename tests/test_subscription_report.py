@@ -166,6 +166,19 @@ class TestSubscriptionReport:
         assert body["total_rows"] == 3 and body["scoped_partner"] == "Partner A"
         assert "other.test" not in admin_client.get(URL + "?format=csv").text
 
+    def test_restricted_domains_are_listed_and_marked(self, admin_client, seeded):
+        from app.dependencies import get_restricted_domain_repo
+        get_restricted_domain_repo().put("one.test", {
+            "reseller_id": "RSL-A", "status": "RESTRICTED", "original_limit": 5, "new_limit": 3,
+            "licences_removed": 2, "restricted_at": "2026-12-11T10:00:00+00:00", "company_name": "Co C1"})
+        body = admin_client.get(URL).json()
+        assert body["restrictions"]["domains"] == 1 and body["restrictions"]["licences_removed"] == 2
+        rows = {r["domain"]: r for r in body["rows"]}
+        assert "restore to 5" in rows["one.test"]["restriction"] and rows["two.test"]["restriction"] == ""
+        csv_text = admin_client.get("/api/v1/admin/reports/restricted-domains").text
+        assert "one.test" in csv_text and "Original Limit (restore to)" in csv_text
+        assert admin_client.get(URL + "?format=csv").text.count("restore to 5") == 1
+
     def test_csv_download(self, admin_client, seeded, priced):
         resp = admin_client.get(URL + "?format=csv")
         assert resp.status_code == 200 and "attachment" in resp.headers["content-disposition"]

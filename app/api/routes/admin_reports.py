@@ -25,6 +25,7 @@ from app.dependencies import (
     get_company_repo,
     get_report_snapshot_repo,
     get_reseller_repo,
+    get_restricted_domain_repo,
     get_reseller_service,
 )
 from app.services import subscription_report as report
@@ -57,8 +58,10 @@ def subscription_report(
     settings = get_settings()
     scope = settings.report_reseller_id
     prices = PriceBook.from_settings(settings)
+    restricted = get_restricted_domain_repo().list(reseller_id=scope or reseller_id)
     rows = report.build_rows(
-        snap, prices, reseller_id=scope or reseller_id, plan=plan, status=status, search=q
+        snap, prices, reseller_id=scope or reseller_id, plan=plan, status=status, search=q,
+        restricted={r["domain"]: r for r in restricted},
     )
     # The real dependency returns a user object; tests override it with a dict.
     email = getattr(admin, "email", "") or (admin.get("email", "") if isinstance(admin, dict) else "")
@@ -85,7 +88,22 @@ def subscription_report(
         "page": page,
         "page_size": page_size,
         "scoped_partner": snap.partner_names.get(scope, scope) if scope else "",
+        "restrictions": {
+            "domains": len(restricted),
+            "licences_removed": sum(int(r.get("licences_removed") or 0) for r in restricted),
+            "items": [{k: r.get(k, "") for k, _ in report.RESTRICTED_COLUMNS} for r in restricted],
+        },
     }
+
+
+@router.get("/restricted-domains", summary="Domains whose Flexible licence limit was lowered (CSV), with the limit to restore")
+def restricted_domains(admin=Depends(require_admin)):
+    scope = get_settings().report_reseller_id
+    records = get_restricted_domain_repo().list(reseller_id=scope or None)
+    return StreamingResponse(
+        report.restricted_csv_lines(records), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="restricted_domains.csv"'},
+    )
 
 
 @router.post(

@@ -24,7 +24,7 @@
     main { padding: 1.5rem 1.75rem 3rem; min-width: 0; }
     main h1 { font-size: 1.4rem; margin: 0; }
     .sub { font-size: .8rem; color: var(--text-secondary); margin: .25rem 0 1.25rem; }
-    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .75rem; margin-bottom: 1rem; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: .75rem; margin-bottom: 1rem; }
     .card { border: 1px solid var(--border-subtle); border-radius: 12px; padding: .85rem 1rem; background: var(--bg-card); }
     .card .n { font-size: 1.45rem; font-weight: 700; overflow-wrap: anywhere; }
     .card .l { font-size: .7rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .05em; }
@@ -103,6 +103,14 @@
           <div class="panel-box"><h2>By product</h2><table id="t-sku"></table></div>
           <div class="panel-box" id="box-partner"><h2>By partner</h2><table id="t-partner"></table></div>
         </div>
+        <div class="panel-box" id="box-restr" style="margin-bottom:1.25rem; display:none;">
+          <h2>Restricted Flexible domains</h2>
+          <p class="note" id="restr-sum" style="margin:.25rem .75rem .5rem;"></p>
+          <details style="margin:0 .75rem .5rem;">
+            <summary style="cursor:pointer; font-size:.85rem;">Show the list</summary>
+            <table id="t-restr" style="margin-top:.5rem;"></table>
+          </details>
+        </div>
         <div class="panel-box" id="box-susp" style="margin-bottom:1.25rem; display:none;">
           <h2>Suspended: how the cost is calculated</h2>
           <table id="t-susp"></table>
@@ -174,13 +182,21 @@
         susp.map(g => `<tr><td>${esc(PLAN[g.plan] || g.plan)}</td><td>${num(g.subscriptions)}</td><td>${num(g.licences)}</td><td>${esc(calc(g))}</td><td>${money(g.monthly_cost)}</td></tr>`).join('') +
         `<tr><td><b>Total suspended</b></td><td>${num(susp.reduce((a, g) => a + g.subscriptions, 0))}</td><td>${num(susp.reduce((a, g) => a + g.licences, 0))}</td><td></td><td><b>${money(susp.reduce((a, g) => a + g.monthly_cost, 0))}</b></td></tr></tbody>`;
 
+      const rs = d.restrictions || { domains: 0, items: [] };
+      $('box-restr').style.display = rs.domains ? '' : 'none';
+      $('restr-sum').innerHTML = `<b>${num(rs.domains)} domains</b> have their Flexible licence limit lowered to the users they already have, ` +
+        `so <b>${num(rs.licences_removed)} unused licences</b> cannot become billed users. Existing users are not affected; new users cannot be added until the limit is restored. ` +
+        `<a href="${API}/reports/restricted-domains">Download CSV with the limit to restore</a>`;
+      $('t-restr').innerHTML = '<thead><tr><th>Domain</th><th>Status then</th><th>Limit before</th><th>Limit now</th><th>Removed</th><th>Date</th></tr></thead><tbody>' +
+        rs.items.map(r => `<tr><td>${esc(r.domain)}<span class="muted">${esc(r.company_name)}</span></td><td>${esc(r.status_at_change)}</td><td>${num(r.original_limit)}</td><td>${num(r.new_limit)}</td><td>${num(r.licences_removed)}</td><td>${esc(String(r.restricted_at).slice(0, 10))}</td></tr>`).join('') + '</tbody>';
+
       const cell = (label, html, cls) => `<td data-label="${label}" class="${cls || ''}">${html}</td>`;
       $('rows').innerHTML = '<colgroup><col style="width:30%"><col style="width:22%"><col style="width:12%"><col style="width:11%"><col style="width:13%"><col style="width:12%"></colgroup>' +
         '<thead><tr><th>Domain</th><th>Product / plan</th><th>Status</th><th class="r">Licences</th><th class="r">Monthly cost</th><th>Created</th></tr></thead><tbody>' +
         (d.rows.map(r => '<tr>' +
           cell('Domain', `${esc(r.domain)}<span class="muted">${esc(r.company_name)}</span>`) +
           cell('Product', `${esc(String(r.sku_name).replace('Google Workspace ', ''))}<span class="muted">${esc(PLAN[r.plan] || r.plan)}</span>`) +
-          cell('Status', `<span class="badge ${r.status === 'ACTIVE' ? '' : 'off'}">${esc(r.status)}</span><span class="muted">${esc(String(r.suspension_reason).replace(/_/g, ' ').toLowerCase())}</span>`) +
+          cell('Status', `<span class="badge ${r.status === 'ACTIVE' ? '' : 'off'}">${esc(r.status)}</span>${r.restriction ? '<span class="badge off" style="margin-left:.3rem;" title="' + esc(r.restriction) + '">RESTRICTED</span>' : ''}<span class="muted">${esc(String(r.suspension_reason).replace(/_/g, ' ').toLowerCase())}</span>`) +
           cell('Licences', `${num(r.licences)}<span class="muted">${num(r.licences_assigned)} assigned</span>`, 'r') +
           cell('Monthly cost', r.monthly_cost === '' ? '—' : money(r.monthly_cost), 'r') +
           cell('Created', esc(String(r.created).slice(0, 10))) + '</tr>').join('') ||

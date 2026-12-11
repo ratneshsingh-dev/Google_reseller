@@ -24,6 +24,7 @@ COLUMNS = [
     ("domain", "Domain"), ("company_name", "Company Name"), ("partner", "Partner"), ("plan", "Plan"),
     ("sku_name", "Product"), ("sku_id", "SKU"), ("status", "Status"), ("suspension_reason", "Suspension Reason"),
     ("licences", "Licences"), ("licences_assigned", "Licences Assigned"),
+    ("restriction", "Restriction"),
     ("price_per_seat", "Price Per Seat"), ("monthly_cost", "Monthly Cost"), ("annualised_cost", "Annualised Cost (12 months)"),
     ("term_cost", "Full Term Cost"), ("cost_note", "Cost Note"),
     ("term_start", "Term Start"), ("term_end", "Term End"), ("renewal_type", "Renewal"), ("created", "Created"),
@@ -102,7 +103,9 @@ def _money(value: Optional[float]):
 
 def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] = None,
                plan: Optional[str] = None, status: Optional[str] = None,
-               search: Optional[str] = None) -> List[Dict[str, Any]]:
+               search: Optional[str] = None,
+               restricted: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    restricted = restricted or {}
     needle = (search or "").strip().lower()
     want_plan = normalise_plan(plan) if plan else None
     rows: List[Dict[str, Any]] = []
@@ -133,6 +136,7 @@ def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] 
             "suspension_reason": ", ".join(s["suspension_reasons"]),
             "licences": s["seats"],
             "licences_assigned": s["assigned_seats"],
+            "restriction": _restriction_note(restricted.get(s["domain"].lower())),
             "price_per_seat": _money(cost.price_per_seat if cost else None),
             "monthly_cost": _money(cost.monthly if cost else None),
             "annualised_cost": _money(cost.annualised if cost else None),
@@ -147,6 +151,34 @@ def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] 
         })
     rows.sort(key=lambda r: r["domain"])
     return rows
+
+
+def _restriction_note(r: Optional[Dict[str, Any]]) -> str:
+    if not r:
+        return ""
+    return (f"Restricted on {str(r.get('restricted_at', ''))[:10]}: limit {r.get('original_limit')} -> "
+            f"{r.get('new_limit')} (restore to {r.get('original_limit')})")
+
+
+RESTRICTED_COLUMNS = [
+    ("domain", "Domain"), ("company_name", "Company Name"), ("status_at_change", "Google Status At Change"),
+    ("original_limit", "Original Limit (restore to)"), ("new_limit", "New Limit"),
+    ("assigned_at_change", "Users At Change"), ("licences_removed", "Licences Removed"),
+    ("restricted_at", "Restricted At (UTC)"), ("reason", "Reason"),
+    ("google_customer_id", "Google Customer ID"), ("subscription_id", "Google Subscription ID"),
+]
+
+
+def restricted_csv_lines(records: List[Dict[str, Any]]) -> Iterator[str]:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([label for _, label in RESTRICTED_COLUMNS])
+    yield "\ufeff" + buf.getvalue()
+    for r in records:
+        buf.seek(0)
+        buf.truncate()
+        writer.writerow([r.get(key, "") for key, _ in RESTRICTED_COLUMNS])
+        yield buf.getvalue()
 
 
 def _num(v) -> float:
