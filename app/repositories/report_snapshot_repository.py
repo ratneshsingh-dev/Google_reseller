@@ -33,7 +33,8 @@ class ReportSnapshotRepository:
     def meta(self) -> Optional[Dict[str, Any]]:
         return self._store.get(COLLECTION, META_ID)
 
-    def save(self, subscriptions: List[Dict[str, Any]], partner_names: Dict[str, str]) -> Dict[str, Any]:
+    def save(self, subscriptions: List[Dict[str, Any]], partner_names: Dict[str, str],
+             reconciliation: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         old = self.meta() or {}
         generation = uuid.uuid4().hex[:12]
         chunks = [subscriptions[i:i + CHUNK_SIZE] for i in range(0, len(subscriptions), CHUNK_SIZE)]
@@ -45,6 +46,7 @@ class ReportSnapshotRepository:
             "chunks": len(chunks),
             "count": len(subscriptions),
             "partner_names": partner_names,
+            "reconciliation": reconciliation or {},
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "previous_generation": old.get("generation", ""),
             "previous_chunks": old.get("chunks", 0),

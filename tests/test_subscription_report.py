@@ -166,6 +166,17 @@ class TestSubscriptionReport:
         assert body["total_rows"] == 3 and body["scoped_partner"] == "Partner A"
         assert "other.test" not in admin_client.get(URL + "?format=csv").text
 
+    def test_counter_is_checked_against_google(self, admin_client, seeded):
+        # Partner A's domains hold 3 + 2 + 1 (suspended still counts) at Google; its counter is 0.
+        check = admin_client.get(URL + "?reseller_id=RSL-A").json()["licence_check"]
+        assert check == {"google_licences": 6, "counter": 0, "cap": 100, "difference": -6}
+
+    def test_counter_check_matches_when_the_counter_is_right(self, admin_client, seeded):
+        get_reseller_repo().increment_licences_used("RSL-A", 6)
+        subscription_report.refresh_snapshot(get_reseller_service(), get_company_repo(), get_reseller_repo(),
+                                             get_report_snapshot_repo())
+        assert admin_client.get(URL + "?reseller_id=RSL-A").json()["licence_check"]["difference"] == 0
+
     def test_restricted_domains_are_listed_and_marked(self, admin_client, seeded):
         from app.dependencies import get_restricted_domain_repo
         get_restricted_domain_repo().put("one.test", {

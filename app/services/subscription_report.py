@@ -16,7 +16,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
+import structlog
+
 from app.services.report_pricing import PriceBook, normalise_plan
+
+logger = structlog.get_logger()
 
 NOT_ON_PLATFORM = "Not provisioned via this platform"
 
@@ -37,6 +41,29 @@ class Snapshot:
     generated_at: datetime
     subscriptions: List[Dict[str, Any]]   # each already carries company_name and reseller_id
     partner_names: Dict[str, str]
+    reconciliation: Optional[Dict[str, Dict[str, Any]]] = None   # per partner, see reconcile()
+
+
+# Statuses whose licences a partner's counter should hold (cancelled / transferred ones are released).
+HELD_STATUSES = {"ACTIVE", "SUSPENDED", "PENDING"}
+
+
+def reconcile(subs: List[Dict[str, Any]], resellers) -> Dict[str, Dict[str, Any]]:
+    """Each partner's licence counter next to the licences Google actually shows for their domains.
+    The counter is what the cap is checked against; if it drifts from Google (a missed or double
+    release, an order that failed here but went through at Google) the cap stops meaning anything,
+    which is how AtoZ passed its cap in Dec 2026. Orders placed while the scan runs can show as a
+    small difference that clears on the next run."""
+    google: Dict[str, int] = defaultdict(int)
+    for s in subs:
+        if s.get("reseller_id") and str(s.get("status", "")).upper() in HELD_STATUSES:
+            google[s["reseller_id"]] += int(s.get("seats") or 0)
+    out = {}
+    for r in resellers:
+        g = google.get(r.reseller_id, 0)
+        out[r.reseller_id] = {"google_licences": g, "counter": int(r.licences_used or 0),
+                              "cap": int(r.max_licence_cap or 0), "difference": int(r.licences_used or 0) - g}
+    return out
 
 
 def refresh_snapshot(reseller_service, company_repo, reseller_repo, snapshot_repo) -> Dict[str, Any]:
@@ -53,8 +80,13 @@ def refresh_snapshot(reseller_service, company_repo, reseller_repo, snapshot_rep
         s["company_name"] = company["name"] if company else ""
         s["reseller_id"] = company["reseller_id"] if company else ""
         subs.append(s)
-    partners = {r.reseller_id: r.company_name for r in reseller_repo.list_all()}
-    meta = snapshot_repo.save(subs, partners)
+    resellers = reseller_repo.list_all()
+    partners = {r.reseller_id: r.company_name for r in resellers}
+    recon = reconcile(subs, resellers)
+    for rid, x in recon.items():
+        if x["difference"]:
+            logger.error("licence_counter_mismatch", reseller_id=rid, partner=partners.get(rid, ""), **x)
+    meta = snapshot_repo.save(subs, partners, reconciliation=recon)
     _drop_cache()
     return meta
 
@@ -92,7 +124,8 @@ def load_snapshot(snapshot_repo) -> Optional[Snapshot]:
         if not loaded:
             return None
         meta, subs = loaded
-        snap = Snapshot(datetime.fromisoformat(meta["generated_at"]), subs, meta.get("partner_names", {}))
+        snap = Snapshot(datetime.fromisoformat(meta["generated_at"]), subs, meta.get("partner_names", {}),
+                        meta.get("reconciliation"))
         _cached = {"generation": meta["generation"], "snapshot": snap, "checked": time.monotonic()}
         return snap
 

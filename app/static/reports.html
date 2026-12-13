@@ -103,6 +103,10 @@
           <div class="panel-box"><h2>By product</h2><table id="t-sku"></table></div>
           <div class="panel-box" id="box-partner"><h2>By partner</h2><table id="t-partner"></table></div>
         </div>
+        <div class="panel-box" id="box-check" style="margin-bottom:1.25rem; display:none;">
+          <h2>Licence counter check</h2>
+          <p class="note" id="check-sum" style="margin:.25rem .75rem .5rem;"></p>
+        </div>
         <div class="panel-box" id="box-restr" style="margin-bottom:1.25rem; display:none;">
           <h2>Restricted Flexible domains</h2>
           <p class="note" id="restr-sum" style="margin:.25rem .75rem .5rem;"></p>
@@ -181,6 +185,18 @@
       $('t-susp').innerHTML = '<thead><tr><th>Plan</th><th>Subs</th><th>Licences</th><th>Calculation</th><th>Monthly</th></tr></thead><tbody>' +
         susp.map(g => `<tr><td>${esc(PLAN[g.plan] || g.plan)}</td><td>${num(g.subscriptions)}</td><td>${num(g.licences)}</td><td>${esc(calc(g))}</td><td>${money(g.monthly_cost)}</td></tr>`).join('') +
         `<tr><td><b>Total suspended</b></td><td>${num(susp.reduce((a, g) => a + g.subscriptions, 0))}</td><td>${num(susp.reduce((a, g) => a + g.licences, 0))}</td><td></td><td><b>${money(susp.reduce((a, g) => a + g.monthly_cost, 0))}</b></td></tr></tbody>`;
+
+      const lc = d.licence_check;
+      $('box-check').style.display = lc ? '' : 'none';
+      if (lc) {
+        const diff = lc.difference;
+        $('box-check').style.borderColor = diff ? '#f59e0b' : '';
+        $('check-sum').innerHTML = `At the last Google fetch, Google showed <b>${num(lc.google_licences)}</b> licences for this partner's domains; ` +
+          `the platform counter (checked against the cap of ${num(lc.cap)}) was <b>${num(lc.counter)}</b>. ` +
+          (diff === 0 ? '<span class="badge">MATCHES</span>'
+            : `<span class="badge off">${diff > 0 ? 'COUNTER HIGHER' : 'COUNTER LOWER'} BY ${num(Math.abs(diff))}</span> ` +
+              `${diff < 0 ? 'The cap is not holding back all of Google\'s licences. ' : ''}A small difference can be orders placed during the fetch; if it is still there tomorrow, the counter needs correcting.`);
+      }
 
       const rs = d.restrictions || { domains: 0, items: [] };
       $('box-restr').style.display = rs.domains ? '' : 'none';

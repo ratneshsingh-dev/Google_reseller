@@ -88,6 +88,7 @@ def subscription_report(
         "page": page,
         "page_size": page_size,
         "scoped_partner": snap.partner_names.get(scope, scope) if scope else "",
+        "licence_check": (snap.reconciliation or {}).get(scope or reseller_id or "") or None,
         "restrictions": {
             "domains": len(restricted),
             "licences_removed": sum(int(r.get("licences_removed") or 0) for r in restricted),

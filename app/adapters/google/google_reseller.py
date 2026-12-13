@@ -18,6 +18,7 @@ from googleapiclient.discovery import build
 
 from app.adapters.google.http_client import authorized_http
 from googleapiclient.errors import HttpError
+from app.core.exceptions import SubscriptionAlreadyExistsError
 
 from app.models.google_api import (
     GoogleChangePlanRequest,
@@ -297,6 +298,16 @@ class GoogleResellerService(ResellerService):
                         seats=num_seats)
             return _parse_subscription(resp)
         except HttpError as e:
+            if e.status_code == 409:
+                # The subscription already exists, usually because an earlier attempt of this
+                # same insert reached Google but its reply was lost and it was retried. Raise
+                # the typed error so the caller looks it up and counts it, instead of marking
+                # the order FAILED (and refunding the licences) while Google bills it.
+                logger.warning("google_reseller_subscription_already_exists",
+                               customer_id=customer_id, sku=request.sku_id, plan=plan_name)
+                raise SubscriptionAlreadyExistsError(
+                    f"Subscription for SKU {request.sku_id} already exists for {customer_id}"
+                ) from e
             logger.error("google_reseller_create_subscription_error",
                          customer_id=customer_id,
                          plan=plan_name,
