@@ -100,11 +100,17 @@ def _suspension_dates(subs: List[Dict[str, Any]], previous) -> None:
         s["suspended_since"], s["suspended_since_exact"] = k["since"], k["exact"]
 
 
-def _attach_history(subs: List[Dict[str, Any]], previous, history, workers: int = 8) -> None:
+HISTORY_WORKERS = 2          # Cloud Channel rate-limits hard; 8 parallel lookups got mostly 429s
+HISTORY_BUDGET_SECONDS = 480  # the refresh request has 15 minutes in all; the rest wait for the next run
+
+
+def _attach_history(subs: List[Dict[str, Any]], previous, history, workers: int = HISTORY_WORKERS,
+                    budget_seconds: float = HISTORY_BUDGET_SECONDS) -> None:
     """Exact activation/suspension dates from Cloud Channel for our partners' suspended
     subscriptions. A history already fetched while the subscription stayed suspended is reused, so
     after the first run only newly suspended ones are looked up. A failed lookup leaves the
-    tracked date (suspended_since) in place."""
+    tracked date (suspended_since) in place, and lookups not reached within the time budget are
+    done on the next run."""
     from concurrent.futures import ThreadPoolExecutor
 
     old = {}
@@ -123,7 +129,11 @@ def _attach_history(subs: List[Dict[str, Any]], previous, history, workers: int 
     if not history or not todo:
         return
 
+    deadline = time.monotonic() + budget_seconds
+
     def one(s):
+        if time.monotonic() > deadline:
+            return
         try:
             s["history"] = history.for_subscription(s["domain"], s["subscription_id"])
         except Exception as exc:

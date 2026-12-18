@@ -388,3 +388,31 @@ class TestChannelHistory:
                  "suspended_since": "2026-12-17", "suspended_since_exact": False}]
         subscription_report._attach_history(subs, None, Broken())
         assert subscription_report._suspension_fields(subs[0])["suspended_on"] == "on or before 2026-12-17"
+
+
+def test_channel_lookup_waits_and_retries_on_rate_limit(monkeypatch):
+    from app.adapters.google import channel_history as ch
+    monkeypatch.setattr(ch.time, "sleep", lambda s: None)
+
+    class Resp:
+        def __init__(self, code): self.status_code = code
+        def raise_for_status(self):
+            if self.status_code >= 400: raise RuntimeError(self.status_code)
+        def json(self): return {"ok": True}
+
+    codes = iter([429, 429, 200])
+
+    class Session:
+        def get(self, *a, **k): return Resp(next(codes))
+
+    assert ch.ChannelHistory("ACC", session=Session())._get("x") == {"ok": True}
+
+
+def test_lookups_past_the_time_budget_wait_for_the_next_run():
+    class Fake:
+        def for_subscription(self, domain, sid):
+            return {"suspended_at": "2026-12-08T00:00:00Z"}
+
+    subs = [{"subscription_id": str(i), "domain": f"{i}.test", "status": "SUSPENDED", "reseller_id": "R"} for i in range(3)]
+    subscription_report._attach_history(subs, None, Fake(), budget_seconds=-1)
+    assert not any(s.get("history") for s in subs)

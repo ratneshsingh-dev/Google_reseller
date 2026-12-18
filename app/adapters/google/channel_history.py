@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -88,9 +90,14 @@ class ChannelHistory:
         self._timeout = get_settings().google_call_timeout_seconds
 
     def _get(self, path: str, **params) -> Dict[str, Any]:
-        r = self._s.get(BASE + path, params=params, timeout=self._timeout)
-        r.raise_for_status()
-        return r.json()
+        """GET with backoff on Google's rate limit (429) and passing server errors."""
+        for attempt in range(6):
+            r = self._s.get(BASE + path, params=params, timeout=self._timeout)
+            if r.status_code not in (429, 500, 502, 503) or attempt == 5:
+                r.raise_for_status()
+                return r.json()
+            time.sleep(min(60, 5 * 2 ** attempt) + random.random())
+        raise RuntimeError("unreachable")
 
     def for_subscription(self, domain: str, subscription_id: str) -> Optional[Dict[str, Any]]:
         """Summary for the subscription, or None when Cloud Channel does not know it."""
