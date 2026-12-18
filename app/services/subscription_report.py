@@ -159,6 +159,14 @@ def refresh_snapshot(reseller_service, company_repo, reseller_repo, snapshot_rep
         s["company_name"] = company["name"] if company else ""
         s["reseller_id"] = company["reseller_id"] if company else ""
         subs.append(s)
+    # Read the counters as soon as Google's list is in: orders placed while the history lookups
+    # run (up to 15 minutes) would otherwise show up as a difference that is not there.
+    resellers = reseller_repo.list_all()
+    partners = {r.reseller_id: r.company_name for r in resellers}
+    recon = reconcile(subs, resellers)
+    for rid, x in recon.items():
+        if x["difference"]:
+            logger.error("licence_counter_mismatch", reseller_id=rid, partner=partners.get(rid, ""), **x)
     try:
         previous = snapshot_repo.load()
     except Exception as exc:   # a broken old snapshot must not stop today's
@@ -166,12 +174,6 @@ def refresh_snapshot(reseller_service, company_repo, reseller_repo, snapshot_rep
         previous = None
     _suspension_dates(subs, previous)
     _attach_history(subs, previous, history)
-    resellers = reseller_repo.list_all()
-    partners = {r.reseller_id: r.company_name for r in resellers}
-    recon = reconcile(subs, resellers)
-    for rid, x in recon.items():
-        if x["difference"]:
-            logger.error("licence_counter_mismatch", reseller_id=rid, partner=partners.get(rid, ""), **x)
     meta = snapshot_repo.save(subs, partners, reconciliation=recon)
     _drop_cache()
     return meta
