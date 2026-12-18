@@ -213,7 +213,7 @@
         (d.rows.map(r => '<tr>' +
           cell('Domain', `${esc(r.domain)}<span class="muted">${esc(r.company_name)}</span>`) +
           cell('Product', `${esc(String(r.sku_name).replace('Google Workspace ', ''))}<span class="muted">${esc(PLAN[r.plan] || r.plan)}</span>`) +
-          cell('Status', `<span class="badge ${r.status === 'ACTIVE' ? '' : 'off'}">${esc(r.status)}</span>${r.restriction ? '<span class="badge off" style="margin-left:.3rem;" title="' + esc(r.restriction) + '">RESTRICTED</span>' : ''}<span class="muted">${esc(String(r.suspension_reason).replace(/_/g, ' ').toLowerCase())}</span>${r.suspended_since ? '<span class="muted">since ' + esc(r.suspended_since) + '</span>' : ''}`) +
+          cell('Status', `<span class="badge ${r.status === 'ACTIVE' ? '' : 'off'}">${esc(r.status)}</span>${r.restriction ? '<span class="badge off" style="margin-left:.3rem;" title="' + esc(r.restriction) + '">RESTRICTED</span>' : ''}<span class="muted">${esc(String(r.suspension_reason).replace(/_/g, ' ').toLowerCase())}</span>${r.suspended_on ? '<span class="muted">suspended ' + esc(r.suspended_on) + (r.suspended_by ? ' · ' + esc(r.suspended_by) : '') + '</span>' : ''}${r.activated_on ? '<span class="muted">activated ' + esc(r.activated_on) + ' · active ' + esc(String(r.active_days)) + ' days</span>' : ''}`) +
           cell('Licences', `${num(r.licences)}<span class="muted">${num(r.licences_assigned)} assigned</span>`, 'r') +
           cell('Monthly cost', r.monthly_cost === '' ? '—' : money(r.monthly_cost), 'r') +
           cell('Created', esc(String(r.created).slice(0, 10))) + '</tr>').join('') ||

@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     report_currency: str = "INR"
     # When set to a partner ID, the Reports page and its downloads show only that partner's domains.
     report_reseller_id: str = ""
+    # Cloud Channel account (accounts/<id>) used to read when suspended subscriptions were activated
+    # and suspended. Empty: the report only has the date the daily run first saw the suspension.
+    channel_account_id: str = ""
 
     @property
     def cors_origin_list(self) -> List[str]:

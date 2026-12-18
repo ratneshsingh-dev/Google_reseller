@@ -121,8 +121,12 @@ def refresh_subscription_report(request: Request) -> dict:
     if request.headers.get("X-Refresh-Key") != settings.dashboard_cache_refresh_key:
         raise HTTPException(403, "Invalid or missing X-Refresh-Key.")
 
+    history = None
+    if settings.channel_account_id and settings.service_adapter == "google":
+        from app.adapters.google.channel_history import ChannelHistory
+        history = ChannelHistory(settings.channel_account_id)
     meta = report.refresh_snapshot(
-        get_reseller_service(), get_company_repo(), get_reseller_repo(), get_report_snapshot_repo()
+        get_reseller_service(), get_company_repo(), get_reseller_repo(), get_report_snapshot_repo(), history=history
     )
     logger.info("subscription_report_refreshed", subscriptions=meta["count"], chunks=meta["chunks"])
     return {"status": "ok", "subscriptions": meta["count"], "generated_at": meta["generated_at"]}

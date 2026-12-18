@@ -307,7 +307,7 @@ class TestSuspendedSince:
     def test_columns_in_the_download(self, admin_client, seeded):
         text = admin_client.get(URL + "?format=csv").text
         header, *lines = text.splitlines()
-        assert "Suspended,Suspended Since" in header
+        assert "Suspended,Suspended On (IST),Suspended By,Activated On (IST),Active Days" in header
         three = next(l for l in lines if l.startswith("three.test"))
         assert ",Yes," in three
         one = next(l for l in lines if l.startswith("one.test"))
@@ -329,3 +329,62 @@ def test_filter_terms_pending_apart_from_other_suspensions():
     assert doms("SUSPENDED_TOS") == ["tos.test"]
     assert doms("SUSPENDED_OTHER") == ["both.test", "other.test"]
     assert doms("SUSPENDED") == ["both.test", "other.test", "tos.test"]
+
+
+class TestChannelHistory:
+    CHANGES = [   # alliancespinecareers.com as Google returned it, newest first
+        {"createTime": "2026-12-08T23:47:46.458Z", "changeType": "SUSPENDED", "suspensionReason": "OTHER", "operatorType": "SYSTEM"},
+        {"createTime": "2026-12-06T08:23:57.047Z", "changeType": "ACTIVATED", "activationReason": "CUSTOMER_ACCEPTED_PENDING_TOS", "operatorType": "CUSTOMER"},
+        {"createTime": "2026-12-06T07:22:54.966Z", "changeType": "PAID_SUBSCRIPTION_STARTED", "operatorType": "SYSTEM"},
+        {"createTime": "2026-12-06T07:22:54.966Z", "changeType": "SUSPENDED", "suspensionReason": "PENDING_TOS_ACCEPTANCE", "operatorType": "RESELLER"},
+        {"createTime": "2026-12-06T07:22:54.825Z", "changeType": "CREATED", "operatorType": "RESELLER"},
+    ]
+
+    def test_terms_accepted_then_suspended_by_google(self):
+        from app.adapters.google.channel_history import summarise
+        h = summarise(self.CHANGES)
+        assert h["activated_at"] == "2026-12-06T08:23:57.047Z"
+        assert h["suspended_at"] == "2026-12-08T23:47:46.458Z"
+        assert h["suspended_by"] == "SYSTEM" and h["suspended_reason"] == "OTHER"
+        assert h["active_days"] == 2.64   # 06 Dec 08:23 -> 08 Dec 23:47 UTC
+
+    def test_terms_never_accepted_was_never_active(self):
+        from app.adapters.google.channel_history import summarise
+        h = summarise(self.CHANGES[2:])
+        assert h["active_days"] == 0 and h["activated_at"] == "" and h["suspended_reason"] == "PENDING_TOS_ACCEPTANCE"
+
+    def test_report_fields_in_ist(self):
+        from app.adapters.google.channel_history import summarise
+        s = {"status": "SUSPENDED", "history": summarise(self.CHANGES)}
+        f = subscription_report._suspension_fields(s)
+        assert f == {"suspended_on": "2026-12-09 05:17", "suspended_by": "Google (OTHER)",
+                     "activated_on": "2026-12-06 13:53", "active_days": 2.64}
+
+    def test_history_is_looked_up_once_and_reused(self):
+        calls = []
+
+        class Fake:
+            def for_subscription(self, domain, sid):
+                calls.append(sid)
+                return {"suspended_at": "2026-12-08T23:47:46Z", "activated_at": "", "suspended_by": "SYSTEM",
+                        "suspended_reason": "OTHER", "active_days": 1.0}
+
+        def sub(sid, status="SUSPENDED", rid="RSL-A"):
+            return {"subscription_id": sid, "domain": sid + ".test", "status": status, "reseller_id": rid}
+
+        first = [sub("A"), sub("B", status="ACTIVE"), sub("C", rid="")]
+        subscription_report._attach_history(first, None, Fake())
+        assert calls == ["A"] and first[0]["history"]["active_days"] == 1.0
+        second = [sub("A"), sub("D")]
+        subscription_report._attach_history(second, ({}, first), Fake())
+        assert calls == ["A", "D"] and second[0]["history"] == first[0]["history"]
+
+    def test_a_failed_lookup_keeps_the_tracked_date(self):
+        class Broken:
+            def for_subscription(self, domain, sid):
+                raise RuntimeError("google down")
+
+        subs = [{"subscription_id": "A", "domain": "a.test", "status": "SUSPENDED", "reseller_id": "R",
+                 "suspended_since": "2026-12-17", "suspended_since_exact": False}]
+        subscription_report._attach_history(subs, None, Broken())
+        assert subscription_report._suspension_fields(subs[0])["suspended_on"] == "on or before 2026-12-17"

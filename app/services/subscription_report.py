@@ -13,7 +13,7 @@ import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 import structlog
@@ -28,7 +28,8 @@ COLUMNS = [
     ("domain", "Domain"), ("company_name", "Company Name"), ("partner", "Partner"), ("plan", "Plan"),
     ("sku_name", "Product"), ("sku_id", "SKU"), ("status", "Status"), ("suspension_reason", "Suspension Reason"),
     ("licences", "Licences"), ("licences_assigned", "Licences Assigned"),
-    ("suspended", "Suspended"), ("suspended_since", "Suspended Since"),
+    ("suspended", "Suspended"), ("suspended_on", "Suspended On (IST)"), ("suspended_by", "Suspended By"),
+    ("activated_on", "Activated On (IST)"), ("active_days", "Active Days"),
     ("restriction", "Restriction"),
     ("price_per_seat", "Price Per Seat"), ("monthly_cost", "Monthly Cost"), ("annualised_cost", "Annualised Cost (12 months)"),
     ("term_cost", "Full Term Cost"), ("cost_note", "Cost Note"),
@@ -99,7 +100,42 @@ def _suspension_dates(subs: List[Dict[str, Any]], previous) -> None:
         s["suspended_since"], s["suspended_since_exact"] = k["since"], k["exact"]
 
 
-def refresh_snapshot(reseller_service, company_repo, reseller_repo, snapshot_repo) -> Dict[str, Any]:
+def _attach_history(subs: List[Dict[str, Any]], previous, history, workers: int = 8) -> None:
+    """Exact activation/suspension dates from Cloud Channel for our partners' suspended
+    subscriptions. A history already fetched while the subscription stayed suspended is reused, so
+    after the first run only newly suspended ones are looked up. A failed lookup leaves the
+    tracked date (suspended_since) in place."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    old = {}
+    if previous:
+        for p in previous[1]:
+            if p.get("status") == "SUSPENDED" and (p.get("history") or {}).get("suspended_at"):
+                old[p["subscription_id"]] = p["history"]
+    todo = []
+    for s in subs:
+        if s.get("status") != "SUSPENDED" or not s.get("reseller_id"):
+            continue
+        if s["subscription_id"] in old:
+            s["history"] = old[s["subscription_id"]]
+        else:
+            todo.append(s)
+    if not history or not todo:
+        return
+
+    def one(s):
+        try:
+            s["history"] = history.for_subscription(s["domain"], s["subscription_id"])
+        except Exception as exc:
+            logger.warning("suspension_history_failed", domain=s["domain"], error=str(exc)[:200])
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(one, todo))
+    logger.info("suspension_history_fetched", looked_up=len(todo),
+                found=sum(1 for s in todo if s.get("history")), reused=len(old))
+
+
+def refresh_snapshot(reseller_service, company_repo, reseller_repo, snapshot_repo, history=None) -> Dict[str, Any]:
     """The daily job: walk Google's whole subscription list, attach our company/partner to each
     subscription, and store it. Takes minutes on a large account, so it runs from a scheduler, never
     from a page load."""
@@ -119,6 +155,7 @@ def refresh_snapshot(reseller_service, company_repo, reseller_repo, snapshot_rep
         logger.warning("previous_snapshot_unreadable", error=str(exc)[:200])
         previous = None
     _suspension_dates(subs, previous)
+    _attach_history(subs, previous, history)
     resellers = reseller_repo.list_all()
     partners = {r.reseller_id: r.company_name for r in resellers}
     recon = reconcile(subs, resellers)
@@ -207,7 +244,7 @@ def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] 
             "status": s["status"],
             "suspension_reason": ", ".join(s["suspension_reasons"]),
             "suspended": "Yes" if s["status"] == "SUSPENDED" else "No",
-            "suspended_since": _since_text(s),
+            **_suspension_fields(s),
             "licences": s["seats"],
             "licences_assigned": s["assigned_seats"],
             "restriction": _restriction_note(restricted.get(s["domain"].lower())),
@@ -245,6 +282,30 @@ def _since_text(s: Dict[str, Any]) -> str:
     if s.get("status") != "SUSPENDED" or not s.get("suspended_since"):
         return ""
     return s["suspended_since"] if s.get("suspended_since_exact", True) else f"on or before {s['suspended_since']}"
+
+
+IST = timezone(timedelta(hours=5, minutes=30))
+OPERATORS = {"SYSTEM": "Google", "RESELLER": "Reseller", "CUSTOMER": "Customer"}
+
+
+def _ist(value: str) -> str:
+    if not value:
+        return ""
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(IST).strftime("%Y-%m-%d %H:%M")
+
+
+def _suspension_fields(s: Dict[str, Any]) -> Dict[str, Any]:
+    h = s.get("history") or {}
+    if s.get("status") != "SUSPENDED":
+        return {"suspended_on": "", "suspended_by": "", "activated_on": "", "active_days": ""}
+    if not h.get("suspended_at"):   # history not available: the date the daily run recorded
+        return {"suspended_on": _since_text(s), "suspended_by": "", "activated_on": "", "active_days": ""}
+    reason = h.get("suspended_reason", "")
+    by = "Terms not accepted" if reason == TOS_PENDING else OPERATORS.get(h.get("suspended_by", ""), h.get("suspended_by", ""))
+    if reason and reason != TOS_PENDING:
+        by = f"{by} ({reason})"
+    return {"suspended_on": _ist(h["suspended_at"]), "suspended_by": by,
+            "activated_on": _ist(h.get("activated_at", "")), "active_days": h.get("active_days", 0)}
 
 
 def _restriction_note(r: Optional[Dict[str, Any]]) -> str:
