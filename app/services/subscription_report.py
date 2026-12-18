@@ -28,6 +28,7 @@ COLUMNS = [
     ("domain", "Domain"), ("company_name", "Company Name"), ("partner", "Partner"), ("plan", "Plan"),
     ("sku_name", "Product"), ("sku_id", "SKU"), ("status", "Status"), ("suspension_reason", "Suspension Reason"),
     ("licences", "Licences"), ("licences_assigned", "Licences Assigned"),
+    ("suspended", "Suspended"), ("suspended_since", "Suspended Since"),
     ("restriction", "Restriction"),
     ("price_per_seat", "Price Per Seat"), ("monthly_cost", "Monthly Cost"), ("annualised_cost", "Annualised Cost (12 months)"),
     ("term_cost", "Full Term Cost"), ("cost_note", "Cost Note"),
@@ -66,6 +67,39 @@ def reconcile(subs: List[Dict[str, Any]], resellers) -> Dict[str, Dict[str, Any]
     return out
 
 
+TOS_PENDING = "PENDING_TOS_ACCEPTANCE"
+
+
+def _suspension_dates(subs: List[Dict[str, Any]], previous) -> None:
+    """Google does not say when a subscription was suspended, so each daily run records it:
+    - carried over from the previous run while it stays suspended;
+    - only waiting for the Terms of Service: suspended since it was created (never accepted);
+    - suspended at the previous run that predates this field: "on or before" that run's date;
+    - otherwise first seen suspended today.
+    suspended_since_exact is False when the true date can only be earlier than the one shown."""
+    known: Dict[str, Dict[str, Any]] = {}
+    if previous:
+        prev_meta, prev_subs = previous
+        prev_day = str(prev_meta.get("generated_at", ""))[:10]
+        for p in prev_subs:
+            if p.get("status") == "SUSPENDED":
+                known[p["subscription_id"]] = (
+                    {"since": p["suspended_since"], "exact": p.get("suspended_since_exact", True)}
+                    if p.get("suspended_since") else {"since": prev_day, "exact": False})
+    today = datetime.now(timezone.utc).date().isoformat()
+    for s in subs:
+        if s.get("status") != "SUSPENDED":
+            continue
+        reasons = s.get("suspension_reasons") or []
+        if s["subscription_id"] in known:
+            k = known[s["subscription_id"]]
+        elif reasons and all(r == TOS_PENDING for r in reasons) and s.get("created"):
+            k = {"since": str(s["created"])[:10], "exact": True}
+        else:
+            k = {"since": today, "exact": True}
+        s["suspended_since"], s["suspended_since_exact"] = k["since"], k["exact"]
+
+
 def refresh_snapshot(reseller_service, company_repo, reseller_repo, snapshot_repo) -> Dict[str, Any]:
     """The daily job: walk Google's whole subscription list, attach our company/partner to each
     subscription, and store it. Takes minutes on a large account, so it runs from a scheduler, never
@@ -80,6 +114,12 @@ def refresh_snapshot(reseller_service, company_repo, reseller_repo, snapshot_rep
         s["company_name"] = company["name"] if company else ""
         s["reseller_id"] = company["reseller_id"] if company else ""
         subs.append(s)
+    try:
+        previous = snapshot_repo.load()
+    except Exception as exc:   # a broken old snapshot must not stop today's
+        logger.warning("previous_snapshot_unreadable", error=str(exc)[:200])
+        previous = None
+    _suspension_dates(subs, previous)
     resellers = reseller_repo.list_all()
     partners = {r.reseller_id: r.company_name for r in resellers}
     recon = reconcile(subs, resellers)
@@ -167,6 +207,8 @@ def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] 
             "sku_id": s["sku_id"],
             "status": s["status"],
             "suspension_reason": ", ".join(s["suspension_reasons"]),
+            "suspended": "Yes" if s["status"] == "SUSPENDED" else "No",
+            "suspended_since": _since_text(s),
             "licences": s["seats"],
             "licences_assigned": s["assigned_seats"],
             "restriction": _restriction_note(restricted.get(s["domain"].lower())),
@@ -184,6 +226,12 @@ def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] 
         })
     rows.sort(key=lambda r: r["domain"])
     return rows
+
+
+def _since_text(s: Dict[str, Any]) -> str:
+    if s.get("status") != "SUSPENDED" or not s.get("suspended_since"):
+        return ""
+    return s["suspended_since"] if s.get("suspended_since_exact", True) else f"on or before {s['suspended_since']}"
 
 
 def _restriction_note(r: Optional[Dict[str, Any]]) -> str:

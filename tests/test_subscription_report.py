@@ -263,3 +263,52 @@ class TestSnapshotStorage:
         docs = repo._store.list_all(r.COLLECTION)
         assert len(docs) <= 1 + 1 + 1 + 1   # meta + current + previous generation (one chunk each)
         assert len(repo.load()[1]) == 10
+
+
+class TestSuspendedSince:
+    """Google gives no suspension date, so the daily run records one."""
+
+    @staticmethod
+    def _s(sid, status="SUSPENDED", reasons=("OTHER",), created="2026-11-03T10:00:00+00:00", **extra):
+        return {"subscription_id": sid, "status": status, "suspension_reasons": list(reasons), "created": created, **extra}
+
+    def test_terms_never_accepted_is_suspended_since_created(self):
+        subs = [self._s("A", reasons=["PENDING_TOS_ACCEPTANCE"])]
+        subscription_report._suspension_dates(subs, None)
+        assert subs[0]["suspended_since"] == "2026-11-03" and subs[0]["suspended_since_exact"]
+
+    def test_newly_suspended_gets_today_and_active_gets_nothing(self):
+        from datetime import datetime, timezone
+        subs = [self._s("A"), self._s("B", status="ACTIVE", reasons=[])]
+        subscription_report._suspension_dates(subs, None)
+        assert subs[0]["suspended_since"] == datetime.now(timezone.utc).date().isoformat()
+        assert "suspended_since" not in subs[1]
+
+    def test_date_is_carried_over_from_the_previous_run(self):
+        prev = ({"generated_at": "2026-12-17T20:30:00+00:00"},
+                [self._s("A", suspended_since="2026-12-01", suspended_since_exact=True)])
+        subs = [self._s("A")]
+        subscription_report._suspension_dates(subs, prev)
+        assert subs[0]["suspended_since"] == "2026-12-01" and subs[0]["suspended_since_exact"]
+
+    def test_already_suspended_before_tracking_is_on_or_before_the_previous_run(self):
+        prev = ({"generated_at": "2026-12-17T20:30:00+00:00"}, [self._s("A")])
+        subs = [self._s("A")]
+        subscription_report._suspension_dates(subs, prev)
+        assert subscription_report._since_text(subs[0]) == "on or before 2026-12-17"
+
+    def test_reactivated_then_suspended_again_starts_a_new_date(self):
+        prev = ({"generated_at": "2026-12-17T20:30:00+00:00"},
+                [self._s("A", status="ACTIVE", reasons=[])])
+        subs = [self._s("A")]
+        subscription_report._suspension_dates(subs, prev)
+        assert subs[0]["suspended_since_exact"] and subs[0]["suspended_since"] != "2026-12-17"
+
+    def test_columns_in_the_download(self, admin_client, seeded):
+        text = admin_client.get(URL + "?format=csv").text
+        header, *lines = text.splitlines()
+        assert "Suspended,Suspended Since" in header
+        three = next(l for l in lines if l.startswith("three.test"))
+        assert ",Yes," in three
+        one = next(l for l in lines if l.startswith("one.test"))
+        assert ",No," in one
