@@ -169,7 +169,7 @@ class TestSubscriptionReport:
     def test_counter_is_checked_against_google(self, admin_client, seeded):
         # Partner A's domains hold 3 + 2 + 1 (suspended still counts) at Google; its counter is 0.
         check = admin_client.get(URL + "?reseller_id=RSL-A").json()["licence_check"]
-        assert check == {"google_licences": 6, "counter": 0, "cap": 100, "difference": -6}
+        assert check == {"google_licences": 6, "counter": 0, "counter_at_start": 0, "cap": 100, "difference": -6}
 
     def test_counter_check_matches_when_the_counter_is_right(self, admin_client, seeded):
         get_reseller_repo().increment_licences_used("RSL-A", 6)
@@ -416,3 +416,28 @@ def test_lookups_past_the_time_budget_wait_for_the_next_run():
     subs = [{"subscription_id": str(i), "domain": f"{i}.test", "status": "SUSPENDED", "reseller_id": "R"} for i in range(3)]
     subscription_report._attach_history(subs, None, Fake(), budget_seconds=-1)
     assert not any(s.get("history") for s in subs)
+
+
+
+class TestCounterRange:
+    """Orders arrive while Google's list is read, so the counter is read before and after."""
+
+    @staticmethod
+    def _p(used):
+        from types import SimpleNamespace
+        return [SimpleNamespace(reseller_id="R", licences_used=used, max_licence_cap=1000)]
+
+    SUBS = [{"reseller_id": "R", "status": "ACTIVE", "seats": 105}]
+
+    def test_google_between_start_and_end_is_a_match(self):
+        r = subscription_report.reconcile(self.SUBS, self._p(100), self._p(110))["R"]
+        assert r["difference"] == 0 and r["counter_at_start"] == 100 and r["counter"] == 110
+
+    def test_counter_above_the_range_is_reported_by_how_far(self):
+        assert subscription_report.reconcile(self.SUBS, self._p(108), self._p(115))["R"]["difference"] == 3
+
+    def test_counter_below_the_range_is_reported_by_how_far(self):
+        assert subscription_report.reconcile(self.SUBS, self._p(90), self._p(100))["R"]["difference"] == -5
+
+    def test_no_orders_during_the_fetch_must_match_exactly(self):
+        assert subscription_report.reconcile(self.SUBS, self._p(106), self._p(106))["R"]["difference"] == 1

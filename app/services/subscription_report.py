@@ -50,21 +50,30 @@ class Snapshot:
 HELD_STATUSES = {"ACTIVE", "SUSPENDED", "PENDING"}
 
 
-def reconcile(subs: List[Dict[str, Any]], resellers) -> Dict[str, Dict[str, Any]]:
+def reconcile(subs: List[Dict[str, Any]], before, after=None) -> Dict[str, Dict[str, Any]]:
     """Each partner's licence counter next to the licences Google actually shows for their domains.
     The counter is what the cap is checked against; if it drifts from Google (a missed or double
     release, an order that failed here but went through at Google) the cap stops meaning anything,
-    which is how AtoZ passed its cap in Dec 2026. Orders placed while the scan runs can show as a
-    small difference that clears on the next run."""
+    which is how AtoZ passed its cap in Dec 2026.
+
+    Google's list takes minutes to read and orders keep coming in meanwhile; some land on pages
+    already read and some do not. So the counter is read before and after the list: if the counter
+    is right, Google's total lies between the two. Only a total outside that range is a difference
+    (how far outside it); within it, it is orders placed during the fetch."""
     google: Dict[str, int] = defaultdict(int)
     for s in subs:
         if s.get("reseller_id") and str(s.get("status", "")).upper() in HELD_STATUSES:
             google[s["reseller_id"]] += int(s.get("seats") or 0)
+    end = {r.reseller_id: r for r in (after if after is not None else before)}
     out = {}
-    for r in resellers:
+    for r in before:
         g = google.get(r.reseller_id, 0)
-        out[r.reseller_id] = {"google_licences": g, "counter": int(r.licences_used or 0),
-                              "cap": int(r.max_licence_cap or 0), "difference": int(r.licences_used or 0) - g}
+        c0 = int(r.licences_used or 0)
+        c1 = int((end.get(r.reseller_id) or r).licences_used or 0)
+        low, high = min(c0, c1), max(c0, c1)
+        diff = low - g if g < low else high - g if g > high else 0
+        out[r.reseller_id] = {"google_licences": g, "counter": c1, "counter_at_start": c0,
+                              "cap": int(r.max_licence_cap or 0), "difference": diff}
     return out
 
 
@@ -153,17 +162,18 @@ def refresh_snapshot(reseller_service, company_repo, reseller_repo, snapshot_rep
     for c in company_repo.list_all():
         if c.google_customer_id:
             companies[c.google_customer_id] = {"name": c.company_name, "reseller_id": c.reseller_id or ""}
+    counters_before = reseller_repo.list_all()
     subs = []
     for s in reseller_service.iter_all_subscriptions():
         company = companies.get(s["customer_id"])
         s["company_name"] = company["name"] if company else ""
         s["reseller_id"] = company["reseller_id"] if company else ""
         subs.append(s)
-    # Read the counters as soon as Google's list is in: orders placed while the history lookups
-    # run (up to 15 minutes) would otherwise show up as a difference that is not there.
+    # Counters again as soon as Google's list is in (see reconcile); not after the history lookups,
+    # which take up to 15 minutes more.
     resellers = reseller_repo.list_all()
     partners = {r.reseller_id: r.company_name for r in resellers}
-    recon = reconcile(subs, resellers)
+    recon = reconcile(subs, counters_before, resellers)
     for rid, x in recon.items():
         if x["difference"]:
             logger.error("licence_counter_mismatch", reseller_id=rid, partner=partners.get(rid, ""), **x)

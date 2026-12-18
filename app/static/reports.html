@@ -192,11 +192,13 @@
       if (lc) {
         const diff = lc.difference;
         $('box-check').style.borderColor = diff ? '#f59e0b' : '';
+        const start = lc.counter_at_start != null ? lc.counter_at_start : lc.counter;
+        const range = start === lc.counter ? `<b>${num(lc.counter)}</b>` : `<b>${num(start)}</b> when the fetch started and <b>${num(lc.counter)}</b> when it ended (orders kept coming in)`;
         $('check-sum').innerHTML = `At the last Google fetch, Google showed <b>${num(lc.google_licences)}</b> licences for this partner's domains; ` +
-          `the platform counter (checked against the cap of ${num(lc.cap)}) was <b>${num(lc.counter)}</b>. ` +
+          `the platform counter (checked against the cap of ${num(lc.cap)}) was ${range}. ` +
           (diff === 0 ? '<span class="badge">MATCHES</span>'
             : `<span class="badge off">${diff > 0 ? 'COUNTER HIGHER' : 'COUNTER LOWER'} BY ${num(Math.abs(diff))}</span> ` +
-              `${diff < 0 ? 'The cap is not holding back all of Google\'s licences. ' : ''}A small difference can be orders placed during the fetch; if it is still there tomorrow, the counter needs correcting.`);
+              `${diff < 0 ? 'The cap is not holding back all of Google\'s licences. ' : ''}Google's total is outside the counter's range during the fetch; if it is still there tomorrow, the counter needs correcting.`);
       }
 
       const rs = d.restrictions || { domains: 0, items: [] };
