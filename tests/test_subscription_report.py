@@ -312,3 +312,20 @@ class TestSuspendedSince:
         assert ",Yes," in three
         one = next(l for l in lines if l.startswith("one.test"))
         assert ",No," in one
+
+
+def test_filter_terms_pending_apart_from_other_suspensions():
+    from datetime import datetime, timezone
+    base = {"customer_id": "C", "domain": "", "sku_id": "S", "sku_name": "", "plan": "FLEXIBLE", "seats": 1,
+            "assigned_seats": 1, "created": "", "term_start": "", "term_end": "", "renewal_type": ""}
+    subs = [
+        {**base, "subscription_id": "1", "domain": "tos.test", "status": "SUSPENDED", "suspension_reasons": ["PENDING_TOS_ACCEPTANCE"]},
+        {**base, "subscription_id": "2", "domain": "other.test", "status": "SUSPENDED", "suspension_reasons": ["OTHER"]},
+        {**base, "subscription_id": "3", "domain": "both.test", "status": "SUSPENDED", "suspension_reasons": ["PENDING_TOS_ACCEPTANCE", "OTHER"]},
+        {**base, "subscription_id": "4", "domain": "live.test", "status": "ACTIVE", "suspension_reasons": []},
+    ]
+    snap = subscription_report.Snapshot(datetime.now(timezone.utc), subs, {})
+    doms = lambda st: [r["domain"] for r in subscription_report.build_rows(snap, PriceBook({}), status=st)]
+    assert doms("SUSPENDED_TOS") == ["tos.test"]
+    assert doms("SUSPENDED_OTHER") == ["both.test", "other.test"]
+    assert doms("SUSPENDED") == ["both.test", "other.test", "tos.test"]

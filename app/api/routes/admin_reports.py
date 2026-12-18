@@ -42,7 +42,8 @@ NO_SNAPSHOT = "The first daily Google fetch has not run yet, so there is no data
 def subscription_report(
     reseller_id: Optional[str] = Query(None, description="Only this partner's domains"),
     plan: Optional[str] = Query(None, pattern="^(FLEXIBLE|ANNUAL|ANNUAL_MONTHLY_PAY|ANNUAL_YEARLY_PAY|TRIAL)$"),
-    status: Optional[str] = Query(None, pattern="^(ACTIVE|SUSPENDED|CANCELLED|PENDING)$"),
+    status: Optional[str] = Query(None, pattern="^(ACTIVE|SUSPENDED|SUSPENDED_TOS|SUSPENDED_OTHER|CANCELLED|PENDING)$",
+                                  description="SUSPENDED_TOS: only waiting for the Terms of Service; SUSPENDED_OTHER: any other suspension"),
     format: str = Query("json", pattern="^(json|csv|xlsx)$"),
     q: Optional[str] = Query(None, max_length=100, description="Part of a domain or company name"),
     page: int = Query(1, ge=1),

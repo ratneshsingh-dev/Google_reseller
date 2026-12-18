@@ -90,10 +90,9 @@ def _suspension_dates(subs: List[Dict[str, Any]], previous) -> None:
     for s in subs:
         if s.get("status") != "SUSPENDED":
             continue
-        reasons = s.get("suspension_reasons") or []
         if s["subscription_id"] in known:
             k = known[s["subscription_id"]]
-        elif reasons and all(r == TOS_PENDING for r in reasons) and s.get("created"):
+        elif _terms_only(s) and s.get("created"):
             k = {"since": str(s["created"])[:10], "exact": True}
         else:
             k = {"since": today, "exact": True}
@@ -191,7 +190,7 @@ def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] 
         plan_name = normalise_plan(s["plan"])
         if want_plan and plan_name != want_plan:
             continue
-        if status and s["status"] != status:
+        if status and not _status_matches(s, status):
             continue
         # A suspended Flexible subscription is not billed. A suspended Annual one still is,
         # because the licences are committed for the whole term.
@@ -226,6 +225,20 @@ def build_rows(snap: Snapshot, prices: PriceBook, *, reseller_id: Optional[str] 
         })
     rows.sort(key=lambda r: r["domain"])
     return rows
+
+
+def _terms_only(s: Dict[str, Any]) -> bool:
+    """Suspended only because the customer has not accepted Google's Terms of Service yet."""
+    reasons = s.get("suspension_reasons") or []
+    return s.get("status") == "SUSPENDED" and bool(reasons) and all(r == TOS_PENDING for r in reasons)
+
+
+def _status_matches(s: Dict[str, Any], status: str) -> bool:
+    if status == "SUSPENDED_TOS":
+        return _terms_only(s)
+    if status == "SUSPENDED_OTHER":
+        return s["status"] == "SUSPENDED" and not _terms_only(s)
+    return s["status"] == status
 
 
 def _since_text(s: Dict[str, Any]) -> str:
