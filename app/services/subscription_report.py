@@ -101,7 +101,7 @@ def _suspension_dates(subs: List[Dict[str, Any]], previous) -> None:
 
 
 HISTORY_WORKERS = 2          # Cloud Channel rate-limits hard; 8 parallel lookups got mostly 429s
-HISTORY_BUDGET_SECONDS = 360  # the Google walk takes ~6.5 min and the request has 15 in all; the rest wait for the next run
+HISTORY_BUDGET_SECONDS = 900  # walk ~6 min + history + save ~4 min must fit the 30-minute request (Cloud Run and the scheduler); the rest wait for the next run
 
 
 def _attach_history(subs: List[Dict[str, Any]], previous, history, workers: int = HISTORY_WORKERS,
