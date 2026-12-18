@@ -375,3 +375,42 @@ class TestBulkAdmin:
         with ThreadPoolExecutor(20) as pool:
             codes = list(pool.map(lambda n: client.post(f"{BASE}/{n}/admin", headers=headers).status_code, names))
         assert codes == [200] * 20, codes
+
+
+class TestSuspendTransfers:
+    """A partner set up so that suspend releases the domain to Google."""
+
+    @pytest.fixture
+    def transfers(self, monkeypatch):
+        from app.core.config import get_settings
+        monkeypatch.setenv("SUSPEND_TRANSFERS_RESELLERS", "RSL-P1")
+        get_settings.cache_clear()
+        yield
+        get_settings.cache_clear()
+
+    def test_suspend_transfers_and_releases_licences(self, client, partner, transfers):
+        r = client.post(f"{BASE}/flex.test/suspend", headers=partner)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["status"] == "TRANSFERRED_TO_GOOGLE" and body["transferred_to_google"] is True
+        assert body["licences_released"] == 5
+        assert _used("RSL-P1") == 3
+
+    def test_refused_transfer_still_suspends_and_says_why(self, client, partner, transfers, monkeypatch):
+        from app.dependencies import get_reseller_service
+        mock = get_reseller_service()
+
+        async def refuse(cid, ids):
+            raise RuntimeError("Customer does not have a domain administrator")
+
+        monkeypatch.setattr(mock, "transfer_to_google", refuse)
+        r = client.post(f"{BASE}/flex.test/suspend", headers=partner)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["status"] == "SUSPENDED" and body["transferred_to_google"] is False
+        assert "domain administrator" in str(body["transfer_error"])
+        assert _used("RSL-P1") == 8
+
+    def test_other_partners_still_only_suspend(self, client, partner):
+        r = client.post(f"{BASE}/flex.test/suspend", headers=partner)
+        assert r.json()["status"] == "SUSPENDED" and "transferred_to_google" not in r.json()

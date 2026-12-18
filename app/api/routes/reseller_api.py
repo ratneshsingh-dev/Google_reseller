@@ -578,7 +578,11 @@ async def suspend_domain(
     request: Request,
     reseller: ResellerDocument = Depends(require_role(ResellerRole.RESELLER_FULL)),
 ) -> dict:
-    """Users lose access; data and licences are kept until you activate or delete."""
+    """Users lose access; data and licences are kept until you activate or delete.
+
+    On accounts set up to release suspended domains, this instead transfers the domain to Google
+    straight away, like DELETE /domains/{domain}: licences return to your quota and it cannot be
+    undone. If Google refuses the transfer, the domain is suspended and `transfer_error` says why."""
     return await _run_domain_action(get_domain_service().suspend(domain, reseller, _client_ip(request)))
 
 

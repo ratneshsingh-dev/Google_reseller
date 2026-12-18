@@ -104,7 +104,29 @@ class DomainService:
 
     async def suspend(self, domain: str, reseller: ResellerDocument, ip: str = "") -> dict:
         async with self._domain_lock(domain, "suspend"):
+            if reseller.reseller_id in get_settings().suspend_transfers_reseller_set:
+                return await self._suspend_by_transfer(domain, reseller, ip)
             return await self._set_status(domain, reseller, ip, suspend=True)
+
+    async def _suspend_by_transfer(self, domain: str, reseller: ResellerDocument, ip: str) -> dict:
+        """For partners set up so that suspending a domain releases it: transfer it to Google
+        straight away (licences return to the quota; cannot be undone). If Google refuses the
+        transfer (e.g. the customer has no domain administrator yet), the domain is suspended
+        instead so it cannot keep running, and the response says why it was not transferred."""
+        try:
+            result = await self._delete(domain, reseller, ip)
+        except DomainActionError as exc:
+            logger.warning("suspend_transfer_refused", domain=domain, reseller_id=reseller.reseller_id,
+                           error=str(exc.detail)[:300])
+            result = await self._set_status(domain, reseller, ip, suspend=True)
+            result["transferred_to_google"] = False
+            result["transfer_error"] = exc.detail
+            result["message"] = (f"{result['message']} It could not be transferred to Google: "
+                                 f"{exc.detail if isinstance(exc.detail, str) else exc.detail}")
+            return result
+        result["transferred_to_google"] = True
+        result["message"] = ("Suspend on this account releases the domain: " + result["message"])
+        return result
 
     async def activate(self, domain: str, reseller: ResellerDocument, ip: str = "") -> dict:
         async with self._domain_lock(domain, "activate"):

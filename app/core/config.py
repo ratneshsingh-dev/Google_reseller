@@ -100,6 +100,13 @@ class Settings(BaseSettings):
     # Cloud Channel account (accounts/<id>) used to read when suspended subscriptions were activated
     # and suspended. Empty: the report only has the date the daily run first saw the suspension.
     channel_account_id: str = ""
+    # Partner IDs (comma-separated) whose suspend call transfers the domain to Google instead of
+    # suspending it, as agreed with that partner. Cannot be undone for the domain.
+    suspend_transfers_resellers: str = ""
+
+    @property
+    def suspend_transfers_reseller_set(self) -> set:
+        return {x.strip() for x in self.suspend_transfers_resellers.split(",") if x.strip()}
 
     @property
     def cors_origin_list(self) -> List[str]:
